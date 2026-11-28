@@ -7,6 +7,7 @@ import { TopPerformersPanel } from "@/components/dashboard/TopPerformersPanel";
 import { activePlayers } from "@/lib/data/players";
 import { isSupabaseDataSource } from "@/lib/data-source";
 import { loadPublicSupabaseReadData } from "@/lib/supabase/public-read-data";
+import { loadMonthlyBeastAdjustments } from "@/lib/supabase/monthly-beast-adjustments";
 import { getWeekendWeatherViewModel } from "@/lib/weekend-weather-server";
 import Image from "next/image";
 import type { CSSProperties } from "react";
@@ -32,12 +33,13 @@ function PublicReadError() {
 
 export default async function DashboardPage() {
   const supabaseMode = isSupabaseDataSource();
-  const [data, currentVenueId] = supabaseMode
+  const [data, currentVenueId, beastAdjustments] = supabaseMode
     ? await Promise.all([
         loadPublicSupabaseReadData().catch(() => null),
-        loadPublicCurrentVenueId()
+        loadPublicCurrentVenueId(),
+        loadMonthlyBeastAdjustments().catch(() => null)
       ])
-    : [null, DEFAULT_VENUE_ID];
+    : [null, DEFAULT_VENUE_ID, []];
 
   if (supabaseMode && !data) return <PublicReadError />;
 
@@ -68,11 +70,14 @@ export default async function DashboardPage() {
           <div className="dashboard-layout">
             <aside className="dashboard-sidebar">
               <div className="dashboard-monthly">
-                <MonthlyBeastsPanel
-                  players={players}
-                  matches={matches}
-                  crownedAwards={crownedAwards}
-                />
+                {beastAdjustments ? (
+                  <MonthlyBeastsPanel
+                    players={players}
+                    matches={matches}
+                    crownedAwards={crownedAwards}
+                    adjustments={beastAdjustments}
+                  />
+                ) : <p className="text-sm text-stone-300">Monthly Beasts standings unavailable.</p>}
               </div>
               <div className="play-hard-wrapper">
                 <Image

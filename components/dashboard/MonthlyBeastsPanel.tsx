@@ -11,7 +11,8 @@ import {
   getCurrentMonthKey,
   getMonthlyBeastDashboardPreview,
   MONTHLY_BEAST_CATEGORIES,
-  type CrownedMonthlyBeasts
+  type CrownedMonthlyBeasts,
+  type MonthlyBeastAdjustment
 } from "@/lib/monthly-beasts";
 import {
   loadCrownedMonthlyBeasts,
@@ -41,11 +42,13 @@ const awards = [
 export function MonthlyBeastsPanel({
   players = activePlayers,
   matches: suppliedMatches,
-  crownedAwards: suppliedCrownedAwards
+  crownedAwards: suppliedCrownedAwards,
+  adjustments
 }: {
   players?: Player[];
   matches?: MatchRecord[];
   crownedAwards?: CrownedMonthlyBeasts[];
+  adjustments?: MonthlyBeastAdjustment[];
 }) {
   const localRepository = useMatchRepository();
   const matches = suppliedMatches ?? localRepository.matches;
@@ -61,9 +64,10 @@ export function MonthlyBeastsPanel({
         matches,
         crownedAwards: resolvedCrownedAwards,
         monthKey: getCurrentMonthKey(),
-        playerNames
+        playerNames,
+        adjustments
       }),
-    [resolvedCrownedAwards, matches, playerNames]
+    [resolvedCrownedAwards, matches, playerNames, adjustments]
   );
   const previewByCategory = useMemo(
     () => new Map(previews.map((preview) => [preview.category, preview])),
@@ -128,6 +132,9 @@ export function MonthlyBeastsPanel({
                 <p className="text-xs font-bold uppercase text-stone-400">
                   {preview.supportingText}
                 </p>
+              ) : null}
+              {preview?.adjustmentLabel ? (
+                <p className="data-number text-xs font-bold text-stone-300">{preview.adjustmentLabel}</p>
               ) : null}
             </div>
           </div>

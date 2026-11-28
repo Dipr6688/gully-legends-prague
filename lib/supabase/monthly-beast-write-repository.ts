@@ -39,6 +39,7 @@ export class SupabaseMonthlyBeastWriteError extends Error {
     readonly code:
       | "active_crown"
       | "no_active_crown"
+      | "stale_adjustment"
       | "stale_reset"
       | "validation_failed"
       | "rpc_failed"
@@ -50,6 +51,7 @@ export class SupabaseMonthlyBeastWriteError extends Error {
 function getRpcCode(message: string): SupabaseMonthlyBeastWriteError["code"] {
   if (message.includes("active_crown_exists")) return "active_crown";
   if (message.includes("no_active_crown")) return "no_active_crown";
+  if (message.includes("monthly_beast_adjustment_changed")) return "stale_adjustment";
   if (
     message.includes("demo_match_set_changed") ||
     message.includes("real_match_set_changed") ||

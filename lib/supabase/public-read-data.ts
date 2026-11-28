@@ -18,6 +18,7 @@ import {
   type SupabasePlayerRow
 } from "@/lib/supabase/read-repositories";
 import { SupabaseMatchStoryRepository } from "@/lib/supabase/match-story-repository";
+import { readMonthlyBeastAdjustment } from "@/lib/supabase/monthly-beast-adjustments";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { validateSupabaseMatchPayload } from "@/lib/admin/supabase-data-check";
 import { getVenueDefinition, resolveVenueId } from "@/lib/venues";
@@ -51,7 +52,8 @@ function snapshotFromUnknown(value: unknown): MonthlyBeastWinnerSnapshot {
     playerIds: Array.isArray(value.playerIds)
       ? value.playerIds.filter((playerId): playerId is string => typeof playerId === "string")
       : [],
-    xp: Number.isFinite(Number(value.xp)) ? Number(value.xp) : 0
+    xp: Number.isFinite(Number(value.xp)) ? Number(value.xp) : 0,
+    ...(value.adjustment ? { adjustment: readMonthlyBeastAdjustment(value.adjustment) } : {})
   };
 }
 

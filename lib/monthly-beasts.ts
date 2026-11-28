@@ -17,14 +17,49 @@ import type {
 
 export type MonthlyBeastCategory = "batting" | "bowling" | "fielding";
 
+export type MonthlyBeastAdjustment = {
+  monthKey: string;
+  category: "batting";
+  playerId: string;
+  points: number;
+  reason: string;
+  sourceMatchId: string;
+};
+
+export function monthlyBeastAdjustmentKey(adjustment?: MonthlyBeastAdjustment): string | null {
+  return adjustment ? JSON.stringify([
+    adjustment.monthKey, adjustment.category, adjustment.playerId, adjustment.points,
+    adjustment.reason, adjustment.sourceMatchId
+  ]) : null;
+}
+
+function getBattingAdjustment(
+  adjustments: MonthlyBeastAdjustment[] | undefined,
+  monthKey: string,
+  category: MonthlyBeastCategory
+): MonthlyBeastAdjustment | undefined {
+  if (category !== "batting") return undefined;
+
+  const applicable = adjustments?.filter((entry) =>
+    entry.monthKey === monthKey && entry.category === category
+  ) ?? [];
+  const first = applicable[0];
+  if (applicable.some((entry) => monthlyBeastAdjustmentKey(entry) !== monthlyBeastAdjustmentKey(first))) {
+    throw new Error("Conflicting Monthly Beast batting adjustments.");
+  }
+  return first;
+}
+
 export type CrownedBeastWinner = {
   playerId: string;
   categoryXp: number;
+  adjustment?: MonthlyBeastAdjustment;
 };
 
 export type MonthlyBeastWinnerSnapshot = {
   playerIds: string[];
   xp: number;
+  adjustment?: MonthlyBeastAdjustment;
 };
 
 export type MonthlyBeastCrownStatus = "active" | "revoked";
@@ -51,6 +86,7 @@ export type MonthlyBeastStanding = {
   categoryXp: number;
   matchesPlayed: number;
   isJointLeader: boolean;
+  adjustment?: MonthlyBeastAdjustment;
 };
 
 export type MonthlyBeastSummary = {
@@ -69,7 +105,14 @@ export type MonthlyBeastDashboardPreview = {
   primaryText: string;
   supportingText: string;
   isCrowned: boolean;
+  adjustmentLabel?: string;
 };
+
+export function formatMonthlyBeastAdjustment(winner: CrownedBeastWinner): string | undefined {
+  if (!winner.adjustment) return undefined;
+  const { points } = winner.adjustment;
+  return `${winner.categoryXp - points} BASE + ${points} ONE-TIME ADJUSTMENT`;
+}
 
 export const MONTHLY_BEAST_CATEGORIES = {
   batting: {
@@ -302,11 +345,13 @@ function getCompetitionRankedStandings(
 export function getMonthlyBeastStandings({
   matches,
   monthKey,
-  category
+  category,
+  adjustments
 }: {
   matches: MatchRecord[];
   monthKey: string;
   category: MonthlyBeastCategory;
+  adjustments?: MonthlyBeastAdjustment[];
 }): MonthlyBeastStanding[] {
   const totalsByPlayer = new Map<string, { categoryXp: number; matchesPlayed: number }>();
 
@@ -327,8 +372,11 @@ export function getMonthlyBeastStandings({
     }
   }
 
+  const adjustment = getBattingAdjustment(adjustments, monthKey, category);
   const standings = [...totalsByPlayer.entries()]
-    .map(([playerId, totals]) => ({ playerId, ...totals }))
+    .map(([playerId, totals]) => adjustment?.playerId === playerId ? {
+      playerId, ...totals, categoryXp: totals.categoryXp + adjustment.points, adjustment
+    } : { playerId, ...totals })
     .filter((standing) => standing.categoryXp > 0)
     .sort((left, right) => {
       if (right.categoryXp !== left.categoryXp) {
@@ -344,13 +392,15 @@ export function getMonthlyBeastStandings({
 export function getMonthlyBeastSummary({
   matches,
   monthKey,
-  category
+  category,
+  adjustments
 }: {
   matches: MatchRecord[];
   monthKey: string;
   category: MonthlyBeastCategory;
+  adjustments?: MonthlyBeastAdjustment[];
 }): MonthlyBeastSummary {
-  const standings = getMonthlyBeastStandings({ matches, monthKey, category });
+  const standings = getMonthlyBeastStandings({ matches, monthKey, category, adjustments });
   const highestXp = standings[0]?.categoryXp ?? 0;
   const leaders = standings.filter((standing) => standing.rank === 1);
 
@@ -373,22 +423,26 @@ export function getMonthlyBeastSummary({
 export function createCrownedMonthlyBeasts({
   matches,
   monthKey,
+  adjustments,
   crownedAt = new Date().toISOString(),
   crownedBy = "local-admin",
   version = 1
 }: {
   matches: MatchRecord[];
   monthKey: string;
+  adjustments?: MonthlyBeastAdjustment[];
   crownedAt?: string;
   crownedBy?: string | null;
   version?: number;
 }): CrownedMonthlyBeasts {
   const winnersFor = (category: MonthlyBeastCategory): MonthlyBeastWinnerSnapshot => {
-    const leaders = getMonthlyBeastSummary({ matches, monthKey, category }).leaders;
+    const leaders = getMonthlyBeastSummary({ matches, monthKey, category, adjustments }).leaders;
+    const adjustment = getBattingAdjustment(adjustments, monthKey, category);
 
     return {
       playerIds: leaders.map((leader) => leader.playerId),
-      xp: leaders[0]?.categoryXp ?? 0
+      xp: leaders[0]?.categoryXp ?? 0,
+      ...(adjustment ? { adjustment } : {})
     };
   };
 
@@ -429,7 +483,8 @@ export function getWinnersForCategory(
 
   return snapshot.playerIds.map((playerId) => ({
     playerId,
-    categoryXp: snapshot.xp
+    categoryXp: snapshot.xp,
+    ...(snapshot.adjustment?.playerId === playerId ? { adjustment: snapshot.adjustment } : {})
   }));
 }
 
@@ -437,12 +492,14 @@ export function getMonthlyBeastDashboardPreview({
   matches,
   crownedAwards,
   monthKey,
-  playerNames
+  playerNames,
+  adjustments
 }: {
   matches: MatchRecord[];
   crownedAwards: CrownedMonthlyBeasts[];
   monthKey: string;
   playerNames: Record<string, string>;
+  adjustments?: MonthlyBeastAdjustment[];
 }): MonthlyBeastDashboardPreview[] {
   const crownedAward = getCrownedMonthlyBeasts({ crownedAwards, monthKey });
 
@@ -475,11 +532,12 @@ export function getMonthlyBeastDashboardPreview({
                 .map((winner) => playerNames[winner.playerId] ?? winner.playerId)
                 .join(" & ")
             : `${formatMonthLabel(monthKey).split(" ")[0]} winner`,
-        isCrowned: true
+        isCrowned: true,
+        ...dashboardAdjustmentLabel(winners)
       };
     }
 
-    const summary = getMonthlyBeastSummary({ matches, monthKey, category });
+    const summary = getMonthlyBeastSummary({ matches, monthKey, category, adjustments });
 
     if (summary.status === "race-not-started") {
       return {
@@ -504,7 +562,15 @@ export function getMonthlyBeastDashboardPreview({
               .map((leader) => playerNames[leader.playerId] ?? leader.playerId)
               .join(" & ")
           : "Leading the race",
-      isCrowned: false
+      isCrowned: false,
+      ...dashboardAdjustmentLabel(summary.leaders)
     };
   });
+}
+
+function dashboardAdjustmentLabel(winners: CrownedBeastWinner[]): { adjustmentLabel?: string } {
+  const adjustedWinner = winners.find((winner) => winner.adjustment);
+  return adjustedWinner ? {
+    adjustmentLabel: `${adjustedWinner.categoryXp} BATTING POINTS (${formatMonthlyBeastAdjustment(adjustedWinner)})`
+  } : {};
 }

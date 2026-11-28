@@ -38,9 +38,10 @@ async function postAdminMonthlyBeastsAction(
   };
 }
 
-export function crownSupabaseMonthlyBeasts(monthKey: string) {
+export function crownSupabaseMonthlyBeasts(monthKey: string, expectedBattingAdjustment: string | null) {
   return postAdminMonthlyBeastsAction("/api/admin/monthly-beasts/crown", {
-    monthKey
+    monthKey,
+    expectedBattingAdjustment
   });
 }
 

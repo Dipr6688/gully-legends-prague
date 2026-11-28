@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { players } from "../lib/data/players";
 import { getLeaderboardEntries } from "../lib/leaderboard";
+import { applyFinalisedMatchToCareerStats, createEmptyCareerProgressionState } from "../lib/career-store";
+import { calculateRawBattingPoints } from "../lib/progression";
 import {
   createCrownedMonthlyBeasts,
   getCrownedMonthlyBeasts,
@@ -11,7 +13,10 @@ import {
   getMonthlyBeastStandings,
   getMonthlyBeastSummary,
   getMonthlyBeastCategoryXp,
-  isFutureMonthKey
+  getWinnersForCategory,
+  isFutureMonthKey,
+  monthlyBeastAdjustmentKey,
+  type MonthlyBeastAdjustment
 } from "../lib/monthly-beasts";
 import {
   LocalMonthlyBeastCrownRepository,
@@ -204,6 +209,122 @@ function matchRecord({
     appliedFinalisationVersion: 1
   };
 }
+
+const novemberAdjustment: MonthlyBeastAdjustment = {
+  monthKey: "2026-11",
+  category: "batting",
+  playerId: "dipanjan",
+  points: 8,
+  reason: "One-time November Batting Beast exception",
+  sourceMatchId: "apk-match-63843f88-c3fc-4e53-9d37-703d68e12944"
+};
+
+function novemberAdjustmentFixture() {
+  const duck = {
+    ...record({
+      playerId: "dipanjan", didBat: true,
+      breakdown: xpBreakdown({ xpRuleVersion: "v2", duckPenaltyXP: -8, rawBattingPoints: -8, awardedXP: 12 })
+    }),
+    wasOut: true
+  };
+  const dipanjanRuns = record({
+    playerId: "dipanjan", runs: 116, wickets: 2, catches: 1,
+    breakdown: xpBreakdown({ xpRuleVersion: "v2", rawBattingPoints: 84, rawBowlingPoints: 20, rawFieldingPoints: 6, awardedXP: 100 })
+  });
+  const other = record({
+    playerId: "chaitanya-2", runs: 104,
+    breakdown: xpBreakdown({ xpRuleVersion: "v2", rawBattingPoints: 81, rawBowlingPoints: 10, awardedXP: 101 })
+  });
+  return {
+    duck,
+    matches: [
+      matchRecord({ id: novemberAdjustment.sourceMatchId, matchDate: "2026-11-28", records: [duck] }),
+      matchRecord({ id: "november-leaders", matchDate: "2026-11-14", records: [dipanjanRuns, other] }),
+      matchRecord({ id: "december-control", matchDate: "2026-12-05", records: [dipanjanRuns, other] })
+    ]
+  };
+}
+
+test("the November credit changes only Dipanjan's competition rank, not match or career data", () => {
+  const { matches, duck } = novemberAdjustmentFixture();
+  const before = structuredClone(matches);
+  const replay = () => matches.reduce((state, match) =>
+    applyFinalisedMatchToCareerStats(match, state, match.progressionAppliedAt),
+    createEmptyCareerProgressionState());
+  const totals = replay();
+  const hall = () => getLeaderboardEntries({
+    players, matches, category: "runs", period: "current-month", now: new Date(2026, 10, 29)
+  });
+  const beforeHall = hall();
+  const november = { matches, monthKey: "2026-11", category: "batting" as const };
+  assert.deepEqual(getMonthlyBeastStandings(november).map((s) => [s.playerId, s.categoryXp]),
+    [["chaitanya-2", 81], ["dipanjan", 76]]);
+  const adjusted = getMonthlyBeastStandings({ ...november, adjustments: [novemberAdjustment, novemberAdjustment] });
+  assert.deepEqual(adjusted.map((s) => [s.playerId, s.categoryXp]), [["dipanjan", 84], ["chaitanya-2", 81]]);
+  assert.equal(adjusted[1].adjustment, undefined);
+  for (const options of [
+    { ...november, category: "bowling" as const },
+    { ...november, category: "fielding" as const },
+    { ...november, monthKey: "2026-12" }
+  ]) {
+    assert.deepEqual(getMonthlyBeastStandings({ ...options, adjustments: [novemberAdjustment] }),
+      getMonthlyBeastStandings(options));
+  }
+  assert.throws(() => getMonthlyBeastStandings({
+    ...november, adjustments: [novemberAdjustment, { ...novemberAdjustment, points: 9 }]
+  }), /Conflicting Monthly Beast batting adjustments/);
+  assert.equal(calculateRawBattingPoints(duck), -8);
+  assert.equal(duck.xpBreakdown.duckPenaltyXP, -8);
+  assert.deepEqual(matches, before);
+  assert.deepEqual(hall(), beforeHall);
+  assert.deepEqual(replay(), totals);
+});
+
+test("live Dashboard, leaderboard, and the persisted crown snapshot agree about the credit", () => {
+  const { matches } = novemberAdjustmentFixture();
+  const monthKey = "2026-11";
+  const adjustments = [novemberAdjustment];
+  const snapshot = createCrownedMonthlyBeasts({ matches, monthKey, adjustments });
+  const original = createCrownedMonthlyBeasts({ matches, monthKey });
+  const score = getMonthlyBeastSummary({ matches, monthKey, category: "batting", adjustments }).leaders[0];
+  assert.equal(score.playerId, "dipanjan");
+  assert.deepEqual(snapshot.batting, { playerIds: ["dipanjan"], xp: 84, adjustment: novemberAdjustment });
+  assert.deepEqual(snapshot.bowling, original.bowling);
+  assert.deepEqual(snapshot.fielding, original.fielding);
+  assert.notEqual(monthlyBeastAdjustmentKey(snapshot.batting.adjustment),
+    monthlyBeastAdjustmentKey(original.batting.adjustment));
+  for (const crownedAwards of [[], [snapshot]]) {
+    const preview = getMonthlyBeastDashboardPreview({
+      matches, monthKey, crownedAwards, playerNames: { dipanjan: "Dipanjan" }, adjustments
+    }).find((entry) => entry.category === "batting");
+    assert.equal(preview?.primaryText, "Dipanjan");
+    assert.equal(preview?.adjustmentLabel, "84 BATTING POINTS (76 BASE + 8 ONE-TIME ADJUSTMENT)");
+  }
+  assert.deepEqual(getWinnersForCategory(snapshot, "batting"),
+    [{ playerId: "dipanjan", categoryXp: 84, adjustment: novemberAdjustment }]);
+});
+
+test("the one-time credit uses private activation and rejects stale crown confirmations", () => {
+  const migrations = "supabase/migrations/";
+  const schema = readFileSync(migrations + "20261129120000_november_batting_beast_adjustment_schema.sql", "utf8");
+  const activation = readFileSync(migrations + "20261129123000_activate_dipanjan_november_batting_adjustment.sql", "utf8");
+  const route = readFileSync("app/api/admin/monthly-beasts/crown/route.ts", "utf8");
+  const plan = readFileSync("lib/supabase/monthly-beast-write-plans.ts", "utf8");
+  assert.match(schema, /primary key \(month_key, category, player_id\)/);
+  assert.match(schema, /enable row level security/i);
+  assert.match(schema, /before insert on public\.monthly_beast_crowns/i);
+  assert.match(schema, /pg_advisory_xact_lock[\s\S]*gully-legends-monthly-beasts/);
+  assert.match(schema, /is distinct from expected[\s\S]*monthly_beast_adjustment_changed/);
+  assert.match(route, /expectedBattingAdjustment[\s\S]*monthlyBeastAdjustmentKey\(plan\.batting\.adjustment\)/);
+  assert.match(plan, /createCrownedMonthlyBeasts\(\{[\s\S]*adjustments/);
+  assert.match(activation, /already active[\s\S]*conflicting_november_batting_adjustment/);
+  assert.match(activation, /active_november_crown_requires_review/);
+  assert.match(activation, /november_28_transfer_not_verified/);
+  assert.match(activation, /november_game_5_duck_not_verified/);
+  assert.deepEqual([...activation.matchAll(/^\s*insert into public\.(\w+)/gim)].map((m) => m[1]),
+    ["monthly_beast_adjustments"]);
+  assert.doesNotMatch(activation, /^\s*(update|delete)\s/im);
+});
 
 test("Hall of Legends current month uses raw stats while Monthly Beasts uses category XP", () => {
   const matches = [
@@ -949,7 +1070,7 @@ test("Monthly Beast Supabase writes use server calculation and protected RPCs", 
   assert.match(feature, /CrownDialog/);
   assert.match(feature, /I confirm that all matches/);
   assert.match(feature, /This month is still in progress/);
-  assert.match(feature, /crownSupabaseMonthlyBeasts\(selectedMonth\)/);
+  assert.match(feature, /crownSupabaseMonthlyBeasts\(\s*pendingSnapshot\.monthKey, monthlyBeastAdjustmentKey/);
   assert.match(feature, /reopenSupabaseMonthlyBeasts\(reopenMonthKey\)/);
   assert.match(monthlyPage, /loadSupabaseReadData/);
   assert.match(monthlyPage, /createSupabaseServerClient/);

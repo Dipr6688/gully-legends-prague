@@ -3286,6 +3286,65 @@ test("guarded MAVERICK transfer targets only the approved APK imports and preser
   );
 });
 
+test("November 28 ownership correction pins per-game evidence and protects both earlier match sets", () => {
+  const migration = readFileSync(
+    "supabase/migrations/20261128180000_transfer_maverick_20261128_to_chaitanya2.sql", "utf8"
+  );
+  const verifier = readFileSync(
+    "supabase/diagnostics/verify_chaitanya2_20261128_transfer.sql", "utf8"
+  );
+  const historical = readFileSync(
+    "supabase/migrations/20261120123000_transfer_maverick_20261114_to_chaitanya2.sql", "utf8"
+  );
+  const approved = [
+    ["apk-match-63751190-d187-4dcb-9667-f91d00449a10", 4, 25, 2],
+    ["apk-match-5b82e012-788d-47ca-a3e0-91f948e647b6", 24, 55, 12],
+    ["apk-match-07573f04-08d4-48b6-a79a-0ca3727360c3", 10, 28, 5],
+    ["apk-match-3552b2c9-df8c-4441-9ee9-6ba5e5a9d2a9", 8, 52, 4],
+    ["apk-match-63843f88-c3fc-4e53-9d37-703d68e12944", 2, 26, 1],
+    ["apk-match-3ebc25b3-3c24-4427-83d7-fc9d77c67eb0", 33, 39, 16],
+    ["apk-match-f0926a98-a12e-446a-9ae1-0d01aaaefec8", 6, 31, 3]
+  ] as const;
+  const protectedIds = (historical.match(/apk-match-[\da-f-]{36}/g) ?? []).slice(0, 11);
+  assert.equal(protectedIds.length, 11);
+  for (const source of [migration, verifier]) {
+    assert.deepEqual(
+      source.match(/apk-match-[\da-f-]{36}/g),
+      [...approved.map(([id]) => id), ...protectedIds]
+    );
+    for (const [index, [id, runs, xp, rawBattingPoints]] of approved.entries()) {
+      assert.ok(source.includes("("+[index + 1, "'"+id+"'", runs, xp, rawBattingPoints].join(", ")+")"));
+    }
+    assert.match(source, /a\.game_number = 2 then 15 else 0/);
+    assert.match(source, /rec->>'playerId' = 'chaitanya' and rec->'played' = 'true'/);
+    assert.match(source, /idempotency_key = a\.match_id \|\| ':' \|\| other_id/);
+    assert.match(source, /xp_breakdown = r\.owner_record->'xpBreakdown'/);
+    assert.match(source, /sum\(\(awarded_xp #>> '\{\}'\)::numeric\) = 256/);
+    assert.match(source, /sum\(\(runs #>> '\{\}'\)::numeric\) = 87/);
+    assert.match(source, /sum\(\(raw_batting_points #>> '\{\}'\)::numeric\) = 43/);
+  }
+
+  assert.match(migration, /pg_try_advisory_xact_lock/);
+  assert.match(migration, /active November crown requires separate review/);
+  assert.match(migration, /post->'fingerprints' is distinct from pre->'fingerprints'/);
+  assert.match(migration, /nov28_replace_player\(expected_payload, new_id, old_id\) <> match_rec\.payload/);
+  for (const key of [
+    "everSharedPlayerIds", "fieldingHelperIds", "assistingFielderId", "creditedBowlerId",
+    "nextStrikerId", "teamAPlayerIds", "teamBPlayerIds"
+  ]) {
+    assert.ok(migration.includes("'"+key+"'"));
+  }
+  assert.deepEqual(
+    [...migration.matchAll(/^\s*update public\.(\w+)/gm)].map((entry) => entry[1]),
+    ["matches", "match_stat_applications", "player_career_stats"]
+  );
+  assert.match(migration, /where l\.match_id = any\(target_ids\) and l\.player_id = old_id/);
+  assert.doesNotMatch(migration, /finalize_match_atomic|finalize_apk_import_atomic|insert into public\./i);
+  assert.match(verifier, /immutable_fingerprints/);
+  assert.match(verifier, /Chaitanya-2 81 and Dipanjan 76/);
+  assert.doesNotMatch(verifier, /\b(?:insert|update|delete|truncate|drop|alter|create|grant|revoke)\b/i);
+});
+
 test("reserved player slots join as full zero-history Gully Legends players", () => {
   const playerData = readFileSync("lib/data/players.ts", "utf8");
   const migration = readFileSync(

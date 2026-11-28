@@ -1,7 +1,8 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { isAdminWithClient } from "@/lib/admin/auth";
-import { isValidMonthKey } from "@/lib/monthly-beasts";
+import { isValidMonthKey, monthlyBeastAdjustmentKey } from "@/lib/monthly-beasts";
+import { loadMonthlyBeastAdjustments } from "@/lib/supabase/monthly-beast-adjustments";
 import {
   buildCrownMonthlyBeastsPlan
 } from "@/lib/supabase/monthly-beast-write-plans";
@@ -17,6 +18,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 type CrownRequest = {
   monthKey: string;
+  expectedBattingAdjustment?: string | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -24,11 +26,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isCrownRequest(value: unknown): value is CrownRequest {
-  return isRecord(value) && typeof value.monthKey === "string";
+  return isRecord(value) && typeof value.monthKey === "string" &&
+    (value.expectedBattingAdjustment == null || typeof value.expectedBattingAdjustment === "string");
+}
+
+function staleAdjustmentResponse() {
+  return NextResponse.json({
+    ok: false,
+    code: "stale_adjustment",
+    message: "BATTING ADJUSTMENT CHANGED. REFRESH AND REVIEW THE CROWN AGAIN."
+  }, { status: 409 });
 }
 
 function errorResponse(error: unknown) {
   if (error instanceof SupabaseMonthlyBeastWriteError) {
+    if (error.code === "stale_adjustment") return staleAdjustmentResponse();
     return NextResponse.json(
       {
         ok: false,
@@ -109,15 +121,20 @@ export async function POST(request: Request) {
     const matchRepository = new SupabaseMatchRepository(auth.supabase);
     const crownReadRepository = new SupabaseMonthlyBeastCrownRepository(auth.supabase);
     const crownWriteRepository = new SupabaseMonthlyBeastWriteRepository(auth.supabase);
-    const [matchRows, crownRows] = await Promise.all([
+    const [matchRows, crownRows, adjustments] = await Promise.all([
       matchRepository.getMatches(),
-      crownReadRepository.getCrowns()
+      crownReadRepository.getCrowns(),
+      loadMonthlyBeastAdjustments(auth.supabase)
     ]);
     const plan = buildCrownMonthlyBeastsPlan({
       monthKey: body.monthKey,
       matchRows,
-      existingCrowns: crownRows
+      existingCrowns: crownRows,
+      adjustments
     });
+    if ((body.expectedBattingAdjustment ?? null) !== monthlyBeastAdjustmentKey(plan.batting.adjustment)) {
+      return staleAdjustmentResponse();
+    }
     const result = await crownWriteRepository.crownMonth(plan);
 
     revalidatePath("/");

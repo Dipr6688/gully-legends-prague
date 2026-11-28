@@ -37,6 +37,7 @@ import {
   formatMonthEndLabel,
   formatMonthLabel,
   formatMonthTitle,
+  formatMonthlyBeastAdjustment,
   getCrownedMonthlyBeasts,
   getCurrentMonthKey,
   getFinalisedMatchesForMonth,
@@ -44,8 +45,10 @@ import {
   getWinnersForCategory,
   isFutureMonthKey,
   isValidMonthKey,
+  monthlyBeastAdjustmentKey,
   MONTHLY_BEAST_CATEGORIES,
   type CrownedMonthlyBeasts,
+  type MonthlyBeastAdjustment,
   type MonthlyBeastCategory,
   type MonthlyBeastSummary
 } from "@/lib/monthly-beasts";
@@ -297,6 +300,7 @@ function CategoryPanel({
         : "CURRENT LEADER";
   const names = hasLeaders ? joinPlayerNames(activeLeaders) : "";
   const xpValue = hasLeaders ? activeLeaders[0].categoryXp : 0;
+  const adjustmentNote = activeLeaders.map(formatMonthlyBeastAdjustment).find(Boolean);
 
   return (
     <article
@@ -332,6 +336,7 @@ function CategoryPanel({
                 {xpValue} {meta.xpLabel}
                 {activeLeaders.length > 1 ? " EACH" : ""}
               </b>
+              {adjustmentNote ? <p className="data-number">{adjustmentNote}</p> : null}
             </>
           ) : (
             <p>{meta.emptyCopy}</p>
@@ -346,6 +351,7 @@ function CategoryPanel({
             {summary.topThree.map((standing) => {
               const player = getPlayer(standing.playerId);
               const behind = summary.highestXp - standing.categoryXp;
+              const adjustment = formatMonthlyBeastAdjustment(standing);
 
               return (
                 <Link
@@ -355,10 +361,11 @@ function CategoryPanel({
                 >
                   <span className="data-number-strong">{standing.rank}</span>
                   <strong>{player?.name ?? standing.playerId}</strong>
-                  <b className="data-number">{standing.categoryXp} XP</b>
+                  <b className="data-number">{standing.categoryXp} {adjustment ? "PTS" : "XP"}</b>
                   <small className={behind > 0 ? "data-number" : undefined}>
                     {behind > 0 ? `${behind} behind` : "Leader"}
                   </small>
+                  {adjustment ? <small className="data-number col-span-full">{adjustment}</small> : null}
                 </Link>
               );
             })}
@@ -421,6 +428,7 @@ function CrownDialog({
           {categories.map((category) => {
             const meta = MONTHLY_BEAST_CATEGORIES[category];
             const winners = getWinnersForCategory(snapshot, category);
+            const adjustment = winners.map(formatMonthlyBeastAdjustment).find(Boolean);
 
             return (
               <div key={category}>
@@ -432,11 +440,12 @@ function CrownDialog({
 
                       return (
                         <strong key={winner.playerId}>
-                          {playerName} - <span className="data-number">{winner.categoryXp} XP</span>
+                          {playerName} - <span className="data-number">{winner.categoryXp} {winner.adjustment ? "PTS" : "XP"}</span>
                         </strong>
                       );
                     })}
                     {winners.length > 1 ? <small>Joint winners</small> : null}
+                    {adjustment ? <small className="data-number">{adjustment}</small> : null}
                   </>
                 ) : (
                   <strong>Race not started</strong>
@@ -659,6 +668,7 @@ function PastBeastsArchive({ crownedAwards }: { crownedAwards: CrownedMonthlyBea
                 {categories.map((category) => {
                   const meta = MONTHLY_BEAST_CATEGORIES[category];
                   const winners = getWinnersForCategory(award, category);
+                  const adjustment = winners.map(formatMonthlyBeastAdjustment).find(Boolean);
 
                   return (
                     <section
@@ -685,6 +695,7 @@ function PastBeastsArchive({ crownedAwards }: { crownedAwards: CrownedMonthlyBea
                               {winners[0].categoryXp} {meta.xpLabel}
                               {winners.length > 1 ? " EACH" : ""}
                             </small>
+                            {adjustment ? <small className="data-number">{adjustment}</small> : null}
                           </>
                         ) : (
                           <strong>Race not started</strong>
@@ -747,11 +758,13 @@ export function MonthlyBeastsFeature({
   isAdmin,
   initialMatches,
   initialCrownedAwards,
+  adjustments,
   supabaseReadMode = false
 }: {
   isAdmin: boolean;
   initialMatches?: MatchRecord[];
   initialCrownedAwards?: CrownedMonthlyBeasts[];
+  adjustments?: MonthlyBeastAdjustment[];
   supabaseReadMode?: boolean;
 }) {
   const router = useRouter();
@@ -768,10 +781,13 @@ export function MonthlyBeastsFeature({
     crownedAwards,
     monthKey: selectedMonth
   });
+  const standingsAdjustments = crownedAward
+    ? (crownedAward.batting.adjustment ? [crownedAward.batting.adjustment] : [])
+    : adjustments;
   const summaries = Object.fromEntries(
     categories.map((category) => [
       category,
-      getMonthlyBeastSummary({ matches, monthKey: selectedMonth, category })
+      getMonthlyBeastSummary({ matches, monthKey: selectedMonth, category, adjustments: standingsAdjustments })
     ])
   ) as Record<MonthlyBeastCategory, MonthlyBeastSummary>;
   const finalisedMatchesForMonth = getFinalisedMatchesForMonth({
@@ -825,6 +841,7 @@ export function MonthlyBeastsFeature({
       createCrownedMonthlyBeasts({
         matches,
         monthKey: selectedMonth,
+        adjustments,
         version: getNextVersion(crownedAwards, selectedMonth)
       })
     );
@@ -837,12 +854,18 @@ export function MonthlyBeastsFeature({
     setActionMessage(null);
 
     if (supabaseReadMode) {
-      const result = await crownSupabaseMonthlyBeasts(selectedMonth);
+      const result = await crownSupabaseMonthlyBeasts(
+        pendingSnapshot.monthKey, monthlyBeastAdjustmentKey(pendingSnapshot.batting.adjustment)
+      );
 
       setIsMonthlyBeastsActionRunning(false);
 
       if (!result.ok) {
         setActionMessage(result.message);
+        if (result.code === "stale_adjustment") {
+          setPendingSnapshot(null);
+          router.refresh();
+        }
         return;
       }
 

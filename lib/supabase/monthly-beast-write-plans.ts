@@ -7,7 +7,9 @@ import {
 import {
   createCrownedMonthlyBeasts,
   getFinalisedMatchesForMonth,
-  isValidMonthKey
+  isValidMonthKey,
+  type MonthlyBeastAdjustment,
+  type MonthlyBeastWinnerSnapshot
 } from "@/lib/monthly-beasts";
 import { validateSupabaseMatchPayload } from "@/lib/admin/supabase-data-check";
 import type {
@@ -32,9 +34,9 @@ export type ExpectedCareerReplacement = {
 
 export type CrownMonthlyBeastsPlan = {
   monthKey: string;
-  batting: { playerIds: string[]; xp: number };
-  bowling: { playerIds: string[]; xp: number };
-  fielding: { playerIds: string[]; xp: number };
+  batting: MonthlyBeastWinnerSnapshot;
+  bowling: MonthlyBeastWinnerSnapshot;
+  fielding: MonthlyBeastWinnerSnapshot;
   sourceMatches: ExpectedMatchVersion[];
   isDemo: boolean;
 };
@@ -83,11 +85,13 @@ function parseValidMatches(rows: SupabaseMatchRow[]): MatchRecord[] {
 export function buildCrownMonthlyBeastsPlan({
   monthKey,
   matchRows,
-  existingCrowns
+  existingCrowns,
+  adjustments
 }: {
   monthKey: string;
   matchRows: SupabaseMatchRow[];
   existingCrowns: SupabaseMonthlyBeastCrownRow[];
+  adjustments?: MonthlyBeastAdjustment[];
 }): CrownMonthlyBeastsPlan {
   if (!isValidMonthKey(monthKey)) {
     throw new Error("Invalid month key.");
@@ -111,6 +115,7 @@ export function buildCrownMonthlyBeastsPlan({
   const snapshot = createCrownedMonthlyBeasts({
     matches,
     monthKey,
+    adjustments,
     version
   });
   const rowsForMonth = matchRows.filter((row) =>
