@@ -105,7 +105,7 @@ export type MonthlyBeastDashboardPreview = {
   primaryText: string;
   supportingText: string;
   isCrowned: boolean;
-  adjustmentLabel?: string;
+  pointsLabel?: string;
 };
 
 export function formatMonthlyBeastAdjustment(winner: CrownedBeastWinner): string | undefined {
@@ -155,6 +155,14 @@ export const MONTHLY_BEAST_CATEGORIES = {
     emptyCopy: string;
   }
 >;
+
+export function formatMonthlyBeastPoints(
+  category: MonthlyBeastCategory,
+  points: number,
+  each = false
+): string {
+  return `${points} ${MONTHLY_BEAST_CATEGORIES[category].xpLabel}${each ? " EACH" : ""}`;
+}
 
 const categories = Object.keys(MONTHLY_BEAST_CATEGORIES) as MonthlyBeastCategory[];
 
@@ -533,7 +541,9 @@ export function getMonthlyBeastDashboardPreview({
                 .join(" & ")
             : `${formatMonthLabel(monthKey).split(" ")[0]} winner`,
         isCrowned: true,
-        ...dashboardAdjustmentLabel(winners)
+        ...(category === "batting" ? {
+          pointsLabel: formatMonthlyBeastPoints(category, winners[0].categoryXp, winners.length > 1)
+        } : {})
       };
     }
 
@@ -563,14 +573,9 @@ export function getMonthlyBeastDashboardPreview({
               .join(" & ")
           : "Leading the race",
       isCrowned: false,
-      ...dashboardAdjustmentLabel(summary.leaders)
+      ...(category === "batting" ? {
+        pointsLabel: formatMonthlyBeastPoints(category, summary.highestXp, summary.leaders.length > 1)
+      } : {})
     };
   });
-}
-
-function dashboardAdjustmentLabel(winners: CrownedBeastWinner[]): { adjustmentLabel?: string } {
-  const adjustedWinner = winners.find((winner) => winner.adjustment);
-  return adjustedWinner ? {
-    adjustmentLabel: `${adjustedWinner.categoryXp} BATTING POINTS (${formatMonthlyBeastAdjustment(adjustedWinner)})`
-  } : {};
 }

@@ -7,6 +7,8 @@ import { applyFinalisedMatchToCareerStats, createEmptyCareerProgressionState } f
 import { calculateRawBattingPoints } from "../lib/progression";
 import {
   createCrownedMonthlyBeasts,
+  formatMonthlyBeastAdjustment,
+  formatMonthlyBeastPoints,
   getCrownedMonthlyBeasts,
   getFinalisedMatchesForMonth,
   getMonthlyBeastDashboardPreview,
@@ -280,7 +282,7 @@ test("the November credit changes only Dipanjan's competition rank, not match or
   assert.deepEqual(replay(), totals);
 });
 
-test("live Dashboard, leaderboard, and the persisted crown snapshot agree about the credit", () => {
+test("live Dashboard and public crown totals show ordinary batting points without adjustment wording", () => {
   const { matches } = novemberAdjustmentFixture();
   const monthKey = "2026-11";
   const adjustments = [novemberAdjustment];
@@ -288,6 +290,7 @@ test("live Dashboard, leaderboard, and the persisted crown snapshot agree about 
   const original = createCrownedMonthlyBeasts({ matches, monthKey });
   const score = getMonthlyBeastSummary({ matches, monthKey, category: "batting", adjustments }).leaders[0];
   assert.equal(score.playerId, "dipanjan");
+  assert.equal(formatMonthlyBeastPoints("batting", score.categoryXp), "84 BATTING POINTS");
   assert.deepEqual(snapshot.batting, { playerIds: ["dipanjan"], xp: 84, adjustment: novemberAdjustment });
   assert.deepEqual(snapshot.bowling, original.bowling);
   assert.deepEqual(snapshot.fielding, original.fielding);
@@ -298,10 +301,31 @@ test("live Dashboard, leaderboard, and the persisted crown snapshot agree about 
       matches, monthKey, crownedAwards, playerNames: { dipanjan: "Dipanjan" }, adjustments
     }).find((entry) => entry.category === "batting");
     assert.equal(preview?.primaryText, "Dipanjan");
-    assert.equal(preview?.adjustmentLabel, "84 BATTING POINTS (76 BASE + 8 ONE-TIME ADJUSTMENT)");
+    assert.equal(preview?.pointsLabel, "84 BATTING POINTS");
+    assert.doesNotMatch(JSON.stringify(preview), /ADJUSTMENT|76 BASE/i);
   }
-  assert.deepEqual(getWinnersForCategory(snapshot, "batting"),
+  const unadjusted = getMonthlyBeastDashboardPreview({
+    matches, monthKey, crownedAwards: [], playerNames: {}
+  }).find((entry) => entry.category === "batting");
+  assert.equal(unadjusted?.pointsLabel, "81 BATTING POINTS");
+  const winners = getWinnersForCategory(snapshot, "batting");
+  assert.deepEqual(winners,
     [{ playerId: "dipanjan", categoryXp: 84, adjustment: novemberAdjustment }]);
+  assert.equal(formatMonthlyBeastPoints("batting", winners[0].categoryXp), "84 BATTING POINTS");
+  assert.equal(formatMonthlyBeastAdjustment(winners[0]), "76 BASE + 8 ONE-TIME ADJUSTMENT");
+});
+
+test("public Monthly Beasts surfaces render scores only; the crown audit note stays Admin-only", () => {
+  const page = monthlyFeatureSource();
+  const dashboard = dashboardMonthlySource();
+  const currentCard = page.slice(page.indexOf("function CategoryPanel("), page.indexOf("function CrownDialog("));
+  const archive = page.slice(page.indexOf("function PastBeastsArchive("), page.indexOf("function CrownHistory("));
+  assert.match(dashboard, /\{preview\.pointsLabel\}/);
+  assert.match(currentCard, /formatMonthlyBeastPoints\(category, xpValue/);
+  assert.match(archive, /formatMonthlyBeastPoints\(category, winners\[0\]\.categoryXp/);
+  assert.doesNotMatch(dashboard + currentCard + archive,
+    /formatMonthlyBeastAdjustment|ONE-TIME ADJUSTMENT|adjustmentLabel|\.adjustment\b/i);
+  assert.match(page, /isAdmin && pendingSnapshot \? \(\s*<CrownDialog/);
 });
 
 test("the one-time credit uses private activation and rejects stale crown confirmations", () => {

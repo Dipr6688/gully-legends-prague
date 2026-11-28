@@ -38,6 +38,7 @@ import {
   formatMonthLabel,
   formatMonthTitle,
   formatMonthlyBeastAdjustment,
+  formatMonthlyBeastPoints,
   getCrownedMonthlyBeasts,
   getCurrentMonthKey,
   getFinalisedMatchesForMonth,
@@ -300,7 +301,6 @@ function CategoryPanel({
         : "CURRENT LEADER";
   const names = hasLeaders ? joinPlayerNames(activeLeaders) : "";
   const xpValue = hasLeaders ? activeLeaders[0].categoryXp : 0;
-  const adjustmentNote = activeLeaders.map(formatMonthlyBeastAdjustment).find(Boolean);
 
   return (
     <article
@@ -333,10 +333,8 @@ function CategoryPanel({
             <>
               <strong>{names}</strong>
               <b className="data-number-strong">
-                {xpValue} {meta.xpLabel}
-                {activeLeaders.length > 1 ? " EACH" : ""}
+                {formatMonthlyBeastPoints(category, xpValue, activeLeaders.length > 1)}
               </b>
-              {adjustmentNote ? <p className="data-number">{adjustmentNote}</p> : null}
             </>
           ) : (
             <p>{meta.emptyCopy}</p>
@@ -351,7 +349,6 @@ function CategoryPanel({
             {summary.topThree.map((standing) => {
               const player = getPlayer(standing.playerId);
               const behind = summary.highestXp - standing.categoryXp;
-              const adjustment = formatMonthlyBeastAdjustment(standing);
 
               return (
                 <Link
@@ -361,11 +358,10 @@ function CategoryPanel({
                 >
                   <span className="data-number-strong">{standing.rank}</span>
                   <strong>{player?.name ?? standing.playerId}</strong>
-                  <b className="data-number">{standing.categoryXp} {adjustment ? "PTS" : "XP"}</b>
+                  <b className="data-number">{standing.categoryXp} {category === "batting" ? "PTS" : "XP"}</b>
                   <small className={behind > 0 ? "data-number" : undefined}>
                     {behind > 0 ? `${behind} behind` : "Leader"}
                   </small>
-                  {adjustment ? <small className="data-number col-span-full">{adjustment}</small> : null}
                 </Link>
               );
             })}
@@ -668,7 +664,6 @@ function PastBeastsArchive({ crownedAwards }: { crownedAwards: CrownedMonthlyBea
                 {categories.map((category) => {
                   const meta = MONTHLY_BEAST_CATEGORIES[category];
                   const winners = getWinnersForCategory(award, category);
-                  const adjustment = winners.map(formatMonthlyBeastAdjustment).find(Boolean);
 
                   return (
                     <section
@@ -692,10 +687,8 @@ function PastBeastsArchive({ crownedAwards }: { crownedAwards: CrownedMonthlyBea
                           <>
                             <strong>{joinPlayerNames(winners)}</strong>
                             <small className="data-number-strong">
-                              {winners[0].categoryXp} {meta.xpLabel}
-                              {winners.length > 1 ? " EACH" : ""}
+                              {formatMonthlyBeastPoints(category, winners[0].categoryXp, winners.length > 1)}
                             </small>
-                            {adjustment ? <small className="data-number">{adjustment}</small> : null}
                           </>
                         ) : (
                           <strong>Race not started</strong>
@@ -988,7 +981,7 @@ export function MonthlyBeastsFeature({
       <PastBeastsArchive crownedAwards={crownedAwards} />
       {isAdmin ? <CrownHistory crowns={crownedAwards} /> : null}
 
-      {pendingSnapshot ? (
+      {isAdmin && pendingSnapshot ? (
         <CrownDialog
           selectedMonth={selectedMonth}
           snapshot={pendingSnapshot}

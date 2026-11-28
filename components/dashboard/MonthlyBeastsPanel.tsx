@@ -133,8 +133,8 @@ export function MonthlyBeastsPanel({
                   {preview.supportingText}
                 </p>
               ) : null}
-              {preview?.adjustmentLabel ? (
-                <p className="data-number text-xs font-bold text-stone-300">{preview.adjustmentLabel}</p>
+              {preview?.pointsLabel ? (
+                <p className="data-number text-xs font-bold text-stone-300">{preview.pointsLabel}</p>
               ) : null}
             </div>
           </div>
