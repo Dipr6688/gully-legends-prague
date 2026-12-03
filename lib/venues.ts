@@ -1,4 +1,6 @@
 export const DEFAULT_VENUE_ID = "open-field" as const;
+export const SCORING_VENUE_LOCKED_MESSAGE =
+  "Match venue and scoring policy cannot be changed after the first delivery.";
 
 export const VENUE_IDS = [DEFAULT_VENUE_ID, "indoor-dome"] as const;
 

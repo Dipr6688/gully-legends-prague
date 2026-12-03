@@ -118,6 +118,7 @@ function EventEditor({
   overNumber,
   legalBallInOver,
   canEdit,
+  expectedSyncVersion,
   expectedReviewVersion
 }: {
   importId: string;
@@ -127,6 +128,7 @@ function EventEditor({
   overNumber: number;
   legalBallInOver: number | null;
   canEdit: boolean;
+  expectedSyncVersion: number;
   expectedReviewVersion: number;
 }) {
   const battingPlayerIds =
@@ -160,6 +162,7 @@ function EventEditor({
     >
       <input type="hidden" name="inningsKey" value={inningsKey} />
       <input type="hidden" name="eventId" value={event.id} />
+      <input type="hidden" name="expectedSyncVersion" value={expectedSyncVersion} />
       <input type="hidden" name="expectedReviewVersion" value={expectedReviewVersion} />
       <div>
         <p className="text-[0.65rem] font-black uppercase text-stone-500">Ball</p>
@@ -349,6 +352,7 @@ function EditMatchData({
         </div>
         <form action={`/api/admin/apk-imports/${importRecord.id}/working-copy`} method="post">
           <input type="hidden" name="action" value="reset_to_raw" />
+          <input type="hidden" name="expectedSyncVersion" value={importRecord.syncVersion} />
           <input type="hidden" name="expectedReviewVersion" value={expectedReviewVersion} />
           <Button type="submit" variant="secondary" disabled={importRecord.reviewStatus !== "pending_review"}>
             RESET TO RAW APK DATA
@@ -398,6 +402,7 @@ function EditMatchData({
                       <input type="hidden" name="action" value="update_over_bowler" />
                       <input type="hidden" name="inningsKey" value={inningsBlock.key} />
                       <input type="hidden" name="overNumber" value={overNumber} />
+                      <input type="hidden" name="expectedSyncVersion" value={importRecord.syncVersion} />
                       <input type="hidden" name="expectedReviewVersion" value={expectedReviewVersion} />
                       <label className="grid gap-1 text-[0.65rem] font-black uppercase text-stone-400">
                         Over {overNumber} Bowler
@@ -426,6 +431,7 @@ function EditMatchData({
                     overNumber={row.overNumber}
                     legalBallInOver={row.legalBallInOver}
                     canEdit={canEdit}
+                    expectedSyncVersion={importRecord.syncVersion}
                     expectedReviewVersion={expectedReviewVersion}
                   />
                 ))}
@@ -518,6 +524,7 @@ export default async function ApkImportReviewPage({
   if (!importRecord) notFound();
 
   const payload = getApkReviewPayload(importRecord);
+  const isDomeVenue = payload.venueId === "indoor-dome";
   const indoorContract = isIndoorScoringContract(payload.venueId, payload.indoorScoringVersion);
   const indoorEnabled = isIndoorXPEnabled();
   const preview = indoorContract && importRecord.reviewStatus === "pending_review"
@@ -534,7 +541,7 @@ export default async function ApkImportReviewPage({
     importRecord.reviewStatus === "pending_review" &&
     !reviewIsStale &&
     !importRecord.isDemo &&
-    (!indoorContract || indoorEnabled) &&
+    (!isDomeVenue || (indoorContract && indoorEnabled)) &&
     validationErrors.length === 0;
   const isReadOnly =
     importRecord.reviewStatus === "rejected" ||
@@ -576,9 +583,11 @@ export default async function ApkImportReviewPage({
           </div>
         ) : null}
 
-        {indoorContract && !indoorEnabled && importRecord.reviewStatus === "pending_review" ? (
+        {isDomeVenue && importRecord.reviewStatus === "pending_review" && (!indoorEnabled || !indoorContract) ? (
           <p className="mt-5 rounded-lg border border-neon-yellow/40 bg-black/45 p-3 text-sm text-neon-yellow">
-            Dome XP is not active. This import cannot be finalised until it is enabled.
+            {!indoorEnabled ? "Dome XP is not active." : "Dome finalisation requires scoring version 1."}{" "}
+            Keep this import for later, or reject it if a later same-day match needs
+            to be finalised first. Resyncing a rejected Dome import will not reopen it.
           </p>
         ) : null}
         {query.error ? (
@@ -690,7 +699,7 @@ export default async function ApkImportReviewPage({
               ))}
             </div>
 
-            {(!indoorContract || indoorEnabled || isReadOnly) ? (
+            {(!isDomeVenue || (indoorContract && indoorEnabled) || isReadOnly) ? (
             <section className="mt-6 rounded-[8px] border border-white/15 bg-black/45 p-4">
               <h2 className="font-display text-2xl uppercase text-white">XP Preview</h2>
               <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -708,7 +717,9 @@ export default async function ApkImportReviewPage({
 
             {importRecord.reviewStatus === "pending_review" ? (
               <ApkOfficialFinaliseConfirmation
+                key={`${importRecord.syncVersion}:${importRecord.reviewVersion ?? 0}`}
                 action={`/api/admin/apk-imports/${importRecord.id}/finalize`}
+                expectedSyncVersion={importRecord.syncVersion}
                 expectedReviewVersion={importRecord.reviewVersion ?? 0}
                 matchDate={match.matchDate}
                 recommendedPomId={recommendedPomId}

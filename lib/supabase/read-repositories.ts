@@ -30,6 +30,7 @@ export type SupabaseMatchRow = {
   name: string;
   venue: string;
   venue_id?: VenueId | null;
+  scoring_venue_locked?: boolean;
   status: MatchStatus;
   is_demo: boolean;
   payload: unknown;
@@ -159,6 +160,7 @@ export class SupabaseMatchRepository {
         "name",
         "venue",
         "venue_id",
+        "scoring_venue_locked",
         "status",
         "is_demo",
         "payload",

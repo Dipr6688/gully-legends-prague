@@ -255,6 +255,7 @@ export type MatchStory = {
 export type MatchRecord = {
   id: string;
   supabaseUpdatedAt?: string;
+  scoringVenueLocked?: boolean;
   isDemo?: boolean;
   isDemoTestMatch?: boolean;
   matchDate: string;

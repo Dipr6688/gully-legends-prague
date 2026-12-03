@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
+import ts from "typescript";
 import {
   getPragueMatchDateFromTimestamp,
   isValidIsoCalendarDate
 } from "../lib/app-sync/prague-date";
 import { buildBowlingFigures } from "../lib/match-scorecard";
+import { APK_REVIEW_CONFLICT, matchesApkReviewRevision, readApkReviewRevision } from "../lib/app-sync/review-revision";
 import { calculateCompletedBowlingOvers } from "../lib/match-records";
 import { XP_RULES, calculateSharedPlayerMatchXP } from "../lib/progression";
 import { deriveQuickScoringInnings, undoLastQuickScoringEvent } from "../lib/quick-scoring";
@@ -318,14 +321,14 @@ test("APK official finalisation requires explicit UI confirmation", () => {
   );
 
   assert.match(component, /"use client"/);
-  assert.match(component, /const \[confirming, setConfirming\] = useState\(false\)/);
+  assert.match(component, /const \[confirmation, setConfirmation\] = useState<.*>\(null\)/);
   assert.match(component, /FINALISE OFFICIAL MATCH\?/);
   assert.match(component, /career statistics/);
   assert.match(component, /XP \/ levels/);
   assert.match(component, /Player of the Match/);
   assert.match(component, /Game Number/);
   assert.match(component, /Archive \/ rankings \/ derived features/);
-  assert.match(component, /type="button"[\s\S]*setConfirming\(true\)/);
+  assert.match(component, /type="button"[\s\S]*setConfirmation\(\{ sync: expectedSyncVersion, review: expectedReviewVersion \}\)/);
   assert.match(component, /type="submit"[\s\S]*FINALISE OFFICIAL MATCH/);
   assert.match(page, /action=\{`\/api\/admin\/apk-imports\/\$\{importRecord\.id\}\/finalize`\}/);
   assert.match(finaliseRoute, /formData\.get\("playerOfMatchId"\)/);
@@ -346,7 +349,7 @@ test("APK official finalisation cancel is non-mutating UI only", () => {
   assert.ok(cancelButtonEnd > cancelButtonStart);
   assert.match(cancelButton, /type="button"/);
   assert.match(cancelButton, /variant="ghost"/);
-  assert.match(cancelButton, /setConfirming\(false\)/);
+  assert.match(cancelButton, /setConfirmation\(null\)/);
   assert.match(component, />\s*CANCEL\s*<\/Button>/);
   assert.doesNotMatch(cancelButton, /type="submit"/);
 });
@@ -873,7 +876,7 @@ test("APK review working copy migration preserves raw payload and marks stale co
   assert.match(helper, /assembleApkReviewWorkingCopy/);
 });
 
-test("APK review working-copy saves use optimistic review-version concurrency", async () => {
+test("APK review working-copy saves require both versions (mocked repository)", async () => {
   const raw = appSyncPayload({ syncVersion: 1 });
   const tabA = appSyncPayload({
     syncVersion: 1,
@@ -909,6 +912,7 @@ test("APK review working-copy saves use optimistic review-version concurrency", 
   assert.deepEqual(client.calls[0]?.filters, [
     ["id", "import-1"],
     ["review_status", "pending_review"],
+    ["sync_version", 1],
     ["review_version", 3]
   ]);
 
@@ -927,7 +931,7 @@ test("APK review working-copy saves use optimistic review-version concurrency", 
     (error) =>
       error instanceof SupabaseApkImportError &&
       error.code === "conflict" &&
-      error.message.includes("REVIEW COPY CHANGED")
+      error.message === APK_REVIEW_CONFLICT
   );
   assert.equal(client.row.review_payload, tabA);
   assert.equal(client.row.review_version, 4);
@@ -945,9 +949,35 @@ test("APK review working-copy saves use optimistic review-version concurrency", 
 
   assert.equal(reloadedSave.reviewVersion, 5);
   assert.equal(client.row.review_payload, tabB);
+  client.row.sync_version = 2;
+  client.row.raw_payload = appSyncPayload({ syncVersion: 2 });
+  await assert.rejects(repository.saveReviewPayload({
+    importId: "import-1", payload: tabA, derivedMatch: null, validationResult: { ok: true },
+    matchDate: "2026-08-19", userId: "admin-user", sourceSyncVersion: 1, expectedReviewVersion: 5
+  }), (error) => error instanceof SupabaseApkImportError && error.code === "conflict");
+  assert.equal((client.row.raw_payload as AppSyncMatchPayload).syncVersion, 2);
+  assert.equal(client.row.review_payload, tabB);
+  assert.equal(client.row.review_version, 5);
 });
 
-test("APK review routes carry expectedReviewVersion for every mutation and finalise", () => {
+test("a confirmation from either stale APK review revision is rejected, not refreshed silently", () => {
+  const form = new FormData();
+  form.set("expectedSyncVersion", "2");
+  form.set("expectedReviewVersion", "0");
+  const submitted = readApkReviewRevision(form);
+  assert.ok(submitted);
+  assert.equal(matchesApkReviewRevision({ syncVersion: 2, reviewVersion: 0 }, submitted), true);
+  assert.equal(matchesApkReviewRevision({ syncVersion: 3, reviewVersion: 0 }, submitted), false);
+  assert.equal(matchesApkReviewRevision({ syncVersion: 2, reviewVersion: 1 }, submitted), false);
+  for (const invalid of ["2e0", "2xyz", "-1", "0", "2147483648"]) {
+    form.set("expectedSyncVersion", invalid);
+    assert.equal(readApkReviewRevision(form), null);
+  }
+  form.delete("expectedSyncVersion");
+  assert.equal(readApkReviewRevision(form), null);
+});
+
+test("APK copy and finalise forms use the displayed sync and review revisions", () => {
   const detailPage = readFileSync("app/admin/apk-imports/[importId]/page.tsx", "utf8");
   const workingCopyRoute = readFileSync(
     "app/api/admin/apk-imports/[importId]/working-copy/route.ts",
@@ -958,13 +988,58 @@ test("APK review routes carry expectedReviewVersion for every mutation and final
     "utf8"
   );
   const repository = readFileSync("lib/supabase/apk-import-repository.ts", "utf8");
+  const confirmation = readFileSync("components/admin/ApkOfficialFinaliseConfirmation.tsx", "utf8");
 
   assert.match(detailPage, /name="expectedReviewVersion"/);
-  assert.match(workingCopyRoute, /getExpectedReviewVersion\(formData\)/);
-  assert.match(workingCopyRoute, /importRecord\.reviewVersion \?\? 0/);
+  assert.match(detailPage, /name="expectedSyncVersion"/);
+  assert.match(confirmation, /setConfirmation\(\{ sync: expectedSyncVersion, review: expectedReviewVersion \}\)/);
+  assert.match(confirmation, /name="expectedSyncVersion" value=\{confirmation\?\.sync/);
+  assert.match(workingCopyRoute, /matchesApkReviewRevision\(importRecord, revision\)/);
+  assert.match(repository, /\.eq\("sync_version", sourceSyncVersion\)/);
   assert.match(repository, /\.eq\("review_version", expectedReviewVersion\)/);
-  assert.match(finaliseRoute, /parseExpectedReviewVersion/);
-  assert.match(finaliseRoute, /Reload the latest version before finalising/);
+  assert.match(finaliseRoute, /matchesApkReviewRevision\(importRecord, revision\)/);
+  assert.match(finaliseRoute, /status: 409/);
+});
+
+test("the working-copy route returns one 409 handler for stale sync or review versions (mocked Supabase)", async () => {
+  const source = readFileSync("app/api/admin/apk-imports/[importId]/working-copy/route.ts", "utf8");
+  assert.equal(source.match(/status: 409/g)?.length, 1);
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+  const exports = {} as {
+    POST: (request: Request, context: { params: Promise<{ importId: string }> }) => Promise<Response>;
+  };
+  const stubs: Record<string, unknown> = {
+    "next/cache": { revalidatePath: () => assert.fail("stale request revalidated data") },
+    "next/server": { NextResponse: Response },
+    "@/lib/admin/auth": { isAdminWithClient: async () => true },
+    "@/lib/app-sync/review-working-copy": {},
+    "@/lib/indoor-xp-config": {},
+    "@/lib/indoor-xp": {},
+    "@/lib/app-sync/review-revision": { APK_REVIEW_CONFLICT, matchesApkReviewRevision, readApkReviewRevision },
+    "@/lib/supabase/server": {
+      createSupabaseServerClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: "admin" } } }) } })
+    },
+    "@/lib/supabase/apk-import-repository": {
+      SupabaseApkImportError,
+      SupabaseApkImportRepository: class {
+        async getById() { return { syncVersion: 3, reviewVersion: 7 }; }
+        saveReviewPayload() { assert.fail("stale request tried to save"); }
+      }
+    }
+  };
+  runInNewContext(outputText, { exports, URL, require: (id: string) => {
+    assert.ok(Object.hasOwn(stubs, id), `Unexpected module: ${id}`);
+    return stubs[id];
+  } });
+  for (const [expectedSyncVersion, expectedReviewVersion] of [["2", "7"], ["3", "6"]]) {
+    const response = await exports.POST(new Request("http://localhost/api/admin/apk-imports/import-1/working-copy", {
+      method: "POST",
+      headers: { accept: "application/json" },
+      body: new URLSearchParams({ action: "reset_to_raw", expectedSyncVersion, expectedReviewVersion })
+    }), { params: Promise.resolve({ importId: "import-1" }) });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { ok: false, code: "conflict", message: APK_REVIEW_CONFLICT });
+  }
 });
 
 test("APK import reject is limited to pending_review and preserves other statuses", async () => {
@@ -1101,7 +1176,7 @@ test("APK v2 keeps Admin review copy but marks it stale until reset", () => {
   assert.match(helper, /importRecord\.syncVersion > importRecord\.reviewSourceSyncVersion/);
   assert.match(helper, /importRecord\.reviewIsStale === true/);
   assert.match(route, /action !== "reset_to_raw"/);
-  assert.match(finaliseRoute, /A NEWER APK SYNC VERSION IS AVAILABLE/);
+  assert.match(finaliseRoute, /isApkReviewWorkingCopyStale\(importRecord\)\) \{\s+throw new SupabaseApkImportError\(APK_REVIEW_CONFLICT, "conflict"\)/);
 });
 
 test("Demo APK imports remain editable for review but cannot become official", () => {

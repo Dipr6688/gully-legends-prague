@@ -11,6 +11,7 @@ type PomOption = {
 
 type ApkOfficialFinaliseConfirmationProps = {
   action: string;
+  expectedSyncVersion: number;
   expectedReviewVersion: number;
   matchDate: string;
   recommendedPomId: string | null;
@@ -22,6 +23,7 @@ type ApkOfficialFinaliseConfirmationProps = {
 
 export function ApkOfficialFinaliseConfirmation({
   action,
+  expectedSyncVersion,
   expectedReviewVersion,
   matchDate,
   recommendedPomId,
@@ -30,7 +32,7 @@ export function ApkOfficialFinaliseConfirmation({
   canFinalize,
   isDemo
 }: ApkOfficialFinaliseConfirmationProps) {
-  const [confirming, setConfirming] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ sync: number; review: number } | null>(null);
 
   if (isDemo) {
     return (
@@ -57,10 +59,11 @@ export function ApkOfficialFinaliseConfirmation({
       method="post"
       className="mt-6 rounded-[8px] border border-neon-cyan/30 bg-pitch-950/80 p-4"
     >
+      <input type="hidden" name="expectedSyncVersion" value={confirmation?.sync ?? expectedSyncVersion} />
       <input
         type="hidden"
         name="expectedReviewVersion"
-        value={expectedReviewVersion}
+        value={confirmation?.review ?? expectedReviewVersion}
       />
       <h2 className="font-display text-2xl uppercase text-white">Finalise From Pending</h2>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -93,13 +96,13 @@ export function ApkOfficialFinaliseConfirmation({
         Website recommendation: {recommendedPomLabel}
       </p>
 
-      {!confirming ? (
+      {!confirmation ? (
         <div className="mt-4">
           <Button
             type="button"
             disabled={!canFinalize}
             className="border-red-950 bg-red-500 text-white shadow-[0_0_22px_rgba(248,113,113,0.35)] hover:bg-red-400"
-            onClick={() => setConfirming(true)}
+            onClick={() => setConfirmation({ sync: expectedSyncVersion, review: expectedReviewVersion })}
           >
             FINALISE OFFICIAL MATCH
           </Button>
@@ -125,7 +128,7 @@ export function ApkOfficialFinaliseConfirmation({
             </div>
           </div>
           <div className="mt-5 flex flex-wrap gap-3">
-            <Button type="button" variant="ghost" onClick={() => setConfirming(false)}>
+            <Button type="button" variant="ghost" onClick={() => setConfirmation(null)}>
               CANCEL
             </Button>
             <Button

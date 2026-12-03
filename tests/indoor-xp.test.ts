@@ -563,32 +563,36 @@ test("website finalisation requires the saved delivery metadata and rejects inel
   assert.equal(replayIndoorWebsiteFinalisation(changed).ok, false);
 });
 
-test("only opted-in APK awards pass expected versions to the locked RPC and report a stale review as a conflict", async () => {
+test("APK awards pass both displayed revisions; Dome uses the trusted client (mocked RPC)", async () => {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
-  const repository = new SupabaseApkImportRepository({
+  const client = {
     rpc(name: string, args: Record<string, unknown>) {
       calls.push({ name, args });
-      return Promise.resolve(name === "finalize_indoor_apk_import_atomic"
-        ? { data: null, error: { message: "stale_indoor_apk_review" } }
+      return Promise.resolve(name === "finalize_trusted_indoor_apk_import"
+        ? { data: null, error: { message: "stale_apk_review" } }
         : { data: { ok: true, match_id: "match-1" }, error: null });
     }
-  } as unknown as ConstructorParameters<typeof SupabaseApkImportRepository>[0]);
+  } as unknown as ConstructorParameters<typeof SupabaseApkImportRepository>[0];
+  const repository = new SupabaseApkImportRepository(client);
   const finalisationPlan: ReturnType<typeof buildFinalisationPlan> = {
     matchId: "match-1", finalMatch: assemble(), appliedAt: timestamp, finalisationVersion: 1,
     applications: [], expectedMatchUpdatedAt: null
   };
-  await repository.finalizeImportAtomically({ importId: "import-1", finalisationPlan });
+  const revision = { syncVersion: 3, reviewVersion: 7 };
+  await repository.finalizeImportAtomically({ importId: "import-1", finalisationPlan, revision });
   await assert.rejects(repository.finalizeImportAtomically({
-    importId: "import-1", finalisationPlan, indoorReview: { syncVersion: 3, reviewVersion: 7 }
+    importId: "import-1", finalisationPlan, revision, indoor: { client, adminUserId: "admin-1", allowNewAwards: true }
   }), (error) => error instanceof SupabaseApkImportError && error.code === "conflict");
-  assert.deepEqual(calls.map(({ name }) => name), ["finalize_apk_import_atomic", "finalize_indoor_apk_import_atomic"]);
+  assert.deepEqual(calls.map(({ name }) => name), ["finalize_reviewed_apk_import", "finalize_trusted_indoor_apk_import"]);
+  assert.equal(calls[0].args.expected_sync_version, 3);
+  assert.equal(calls[0].args.expected_review_version, 7);
   assert.equal(calls[1].args.expected_sync_version, 3);
   assert.equal(calls[1].args.expected_review_version, 7);
-  const migration = readFileSync("supabase/migrations/20261203120000_guard_indoor_apk_finalisation.sql", "utf8");
+  const migration = readFileSync("supabase/migrations/20261203123000_bind_reviewed_match_finalisation.sql", "utf8");
   assert.match(migration, /if public\.is_admin\(\) is distinct from true/);
-  assert.match(migration, /for update;[\s\S]*v_import\.review_version is distinct from expected_review_version/);
-  assert.match(migration, /revoke all .* from anon;/);
-  assert.match(migration, /return public\.finalize_apk_import_atomic/);
+  assert.match(migration, /for update;[\s\S]*import_row\.review_version is distinct from expected_review_version/);
+  assert.match(migration, /from public, anon, authenticated, service_role/);
+  assert.match(migration, /return dome_finalisation_private\.finalize_apk_import_atomic/);
   assert.doesNotMatch(migration, /\b(update|insert into|delete from) public\./i);
 });
 

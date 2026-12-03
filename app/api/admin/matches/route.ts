@@ -121,7 +121,8 @@ function validationInputFromMatch(match: MatchRecord): MatchValidationInput {
 function writeErrorResponse(error: unknown) {
   if (error instanceof SupabaseMatchWriteError) {
     const status =
-      error.code === "live_match_conflict" || error.code === "stale_record"
+      error.code === "live_match_conflict" || error.code === "stale_record" ||
+      error.code === "scoring_venue_locked"
         ? 409
         : error.code === "not_allowed"
           ? 403

@@ -21,6 +21,7 @@ import { validateMatchOnServer } from "@/server/match-validation";
 import type { MatchRecord } from "@/lib/types/match";
 import { isVenueId } from "@/lib/venues";
 import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
+import { createIndoorFinalisationClient } from "@/lib/supabase/indoor-finalisation-client";
 import { isIndoorScoringContract } from "@/lib/indoor-xp";
 import {
   getWebsiteIndoorScoringError,
@@ -196,6 +197,7 @@ function errorResponse(error: unknown) {
   if (error instanceof SupabaseMatchFinalisationError) {
     const status =
       error.code === "stale_match" ||
+      error.code === "scoring_venue_locked" ||
       error.code === "stale_career" ||
       error.code === "active_crown"
         ? 409
@@ -258,6 +260,7 @@ async function getAdminFinalisationRepository() {
   }
 
   return {
+    userId: data.user.id,
     repository: new SupabaseMatchFinalisationRepository(supabase),
     storyRepository: new SupabaseMatchStoryRepository(supabase)
   };
@@ -333,10 +336,13 @@ export async function POST(request: Request) {
     if (currentRow.status !== "finalised") {
       const incomingIndoor = isIndoorScoringContract(body.match.venueId, body.match.quickScoring?.indoorScoringVersion);
       const indoorError = getWebsiteIndoorScoringError(body.match, indoorEnabled);
-      if (indoorError || incomingIndoor !== savedIndoor) {
+      const needsIndoor = savedMatch.venueId === "indoor-dome" || body.match.venueId === "indoor-dome";
+      if (indoorError || incomingIndoor !== savedIndoor || (needsIndoor && !savedIndoor)) {
         return NextResponse.json({
           ok: false, code: "validation_failed",
-          message: indoorError ?? "Dome scoring must match the saved match setup."
+          message: indoorError ?? (needsIndoor && !indoorEnabled
+            ? "Dome XP is not active."
+            : "Dome scoring must match the saved match setup and use scoring version 1.")
         }, { status: 400 });
       }
       if (savedIndoor) {
@@ -378,7 +384,11 @@ export async function POST(request: Request) {
       careerRows,
       existingApplications
     });
-    const result = await auth.repository.finalizeAtomically(plan);
+    const result = await auth.repository.finalizeAtomically(plan,
+      savedIndoor && currentRow.status !== "finalised"
+        ? { client: createIndoorFinalisationClient(), adminUserId: auth.userId }
+        : undefined
+    );
     const finalisedMatchForReadModels = {
       ...plan.finalMatch,
       isDemo: currentRow.is_demo || body.match.isDemo,

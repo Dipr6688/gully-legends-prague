@@ -197,6 +197,7 @@ export async function loadSupabaseReadData(
       isDemo: row.is_demo,
       isDemoTestMatch: row.is_demo && result.match.isDemoTestMatch === true,
       supabaseUpdatedAt: row.updated_at,
+      scoringVenueLocked: row.scoring_venue_locked === true,
       matchNumber: row.match_sequence ?? result.match.matchNumber ?? null,
       matchStory: storyByMatchId.get(row.id) ?? null
     };

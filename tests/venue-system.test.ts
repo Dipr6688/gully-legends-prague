@@ -168,3 +168,16 @@ test("venue does not switch the cricket scoring engine or read the global settin
   assert.doesNotMatch(source("lib/progression.ts"), /currentVenueId|loadPublicCurrentVenueId/);
   assert.doesNotMatch(source("lib/indoor-xp.ts"), /currentVenueId|loadPublicCurrentVenueId/);
 });
+
+test("the venue selector honours the persisted scoring lock on resume and does not reset it during Undo", () => {
+  const editor = source("components/matches/MockMatchEntryForm.tsx");
+  const readData = source("lib/supabase/public-read-data.ts");
+  const writer = source("lib/supabase/match-write-repository.ts");
+  const venueInput = editor.slice(editor.indexOf('name="venueId"'), editor.indexOf("{VENUE_IDS.map"));
+  const undo = editor.slice(editor.indexOf("function undoQuickScoringEvent"), editor.indexOf("async function startSecondInnings"));
+  assert.match(venueInput, /disabled=\{isRosterLocked \|\| venueLockedAfterScoring\}/);
+  assert.match(editor, /setVenueLockedAfterScoring\(initialMatch\.scoringVenueLocked === true \|\| hasRecordedDeliveries/);
+  assert.doesNotMatch(undo, /setVenueLockedAfterScoring\(false\)/);
+  assert.match(readData, /scoringVenueLocked: row\.scoring_venue_locked === true/);
+  assert.match(writer, /delete payload\.scoringVenueLocked/);
+});

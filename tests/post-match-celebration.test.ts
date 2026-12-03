@@ -655,7 +655,7 @@ test("Admin finalisation route builds celebration only after atomic finalisation
     "lib/supabase/match-finalisation-repository.ts",
     "utf8"
   );
-  const finalizeIndex = finaliseRoute.indexOf("finalizeAtomically(plan)");
+  const finalizeIndex = finaliseRoute.indexOf("finalizeAtomically(plan,");
   const celebrationIndex = finaliseRoute.indexOf(
     "const celebration = await buildCelebrationAfterSuccessfulFinalisation"
   );

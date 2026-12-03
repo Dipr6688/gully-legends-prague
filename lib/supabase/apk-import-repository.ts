@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { APK_REVIEW_CONFLICT } from "../app-sync/review-revision";
 import type { AppSyncMatchPayload, ApkImportReviewStatus, ApkMatchImport } from "@/lib/app-sync/types";
 import type { FinalisationPlan } from "@/lib/supabase/match-finalisation-plan";
 import type { MatchRecord } from "@/lib/types/match";
@@ -335,6 +336,7 @@ export class SupabaseApkImportRepository {
       })
       .eq("id", importId)
       .eq("review_status", "pending_review")
+      .eq("sync_version", sourceSyncVersion)
       .eq("review_version", expectedReviewVersion)
       .select("*")
       .single()) as unknown as {
@@ -344,7 +346,7 @@ export class SupabaseApkImportRepository {
 
     if (error || !data) {
       throw new SupabaseApkImportError(
-        "REVIEW COPY CHANGED - RELOAD BEFORE SAVING",
+        APK_REVIEW_CONFLICT,
         "conflict"
       );
     }
@@ -381,30 +383,34 @@ export class SupabaseApkImportRepository {
   async finalizeImportAtomically({
     importId,
     finalisationPlan,
-    indoorReview
+    revision,
+    indoor
   }: {
     importId: string;
     finalisationPlan: FinalisationPlan;
-    indoorReview?: { syncVersion: number; reviewVersion: number };
+    revision: { syncVersion: number; reviewVersion: number };
+    indoor?: { client: SupabaseClient; adminUserId: string; allowNewAwards: boolean };
   }): Promise<ApkImportFinalisationResult> {
     const args = {
       apk_import_id: importId,
-      finalisation_plan: finalisationPlan
+      finalisation_plan: finalisationPlan,
+      expected_sync_version: revision.syncVersion,
+      expected_review_version: revision.reviewVersion
     };
-    const { data, error } = (await (indoorReview
-      ? this.client.rpc("finalize_indoor_apk_import_atomic", {
+    const { data, error } = (await (indoor
+      ? indoor.client.rpc("finalize_trusted_indoor_apk_import", {
           ...args,
-          expected_sync_version: indoorReview.syncVersion,
-          expected_review_version: indoorReview.reviewVersion
+          admin_user_id: indoor.adminUserId,
+          allow_new_awards: indoor.allowNewAwards
         })
-      : this.client.rpc("finalize_apk_import_atomic", args))) as unknown as {
+      : this.client.rpc("finalize_reviewed_apk_import", args))) as unknown as {
       data: unknown;
       error: SupabaseErrorLike | null;
     };
 
     if (error) {
-      if (error.message.includes("stale_indoor_apk_review")) {
-        throw new SupabaseApkImportError("The APK import changed. Reload and review it before finalising.", "conflict");
+      if (error.message.includes("stale_apk_review")) {
+        throw new SupabaseApkImportError(APK_REVIEW_CONFLICT, "conflict");
       }
       const code = error.message.includes("same_day_pending")
         ? "same_day_pending"
@@ -416,7 +422,12 @@ export class SupabaseApkImportRepository {
               ? "not_allowed"
               : "write_failed";
 
-      throw new SupabaseApkImportError("COULD NOT FINALISE APK IMPORT", code);
+      throw new SupabaseApkImportError(
+        code === "same_day_pending"
+          ? "An earlier same-day import is still pending. Finalise it first, or explicitly reject it. A held Dome import cannot be skipped."
+          : "COULD NOT FINALISE APK IMPORT",
+        code
+      );
     }
 
     return parseFinalisationResult(data);

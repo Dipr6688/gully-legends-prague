@@ -4,7 +4,7 @@ import {
   isDemoTestMatchPayload
 } from "@/lib/demo-test-match";
 import type { MatchRecord } from "@/lib/types/match";
-import { getMatchVenueDefinition, getMatchVenueId } from "@/lib/venues";
+import { getMatchVenueDefinition, getMatchVenueId, SCORING_VENUE_LOCKED_MESSAGE } from "@/lib/venues";
 import type { VenueId } from "@/lib/venues";
 
 type SupabaseErrorLike = {
@@ -56,6 +56,7 @@ export class SupabaseMatchWriteError extends Error {
       | "not_found"
       | "not_allowed"
       | "stale_record"
+      | "scoring_venue_locked"
       | "live_match_conflict"
       | "write_failed",
     readonly conflictMatchId?: string
@@ -84,6 +85,7 @@ function toDatabaseRow({
   };
 
   delete payload.supabaseUpdatedAt;
+  delete payload.scoringVenueLocked;
   delete payload.isDemo;
 
   if (forceDemo || isDemoTestMatchPayload(existing?.payload)) {
@@ -237,6 +239,9 @@ export class SupabaseAdminMatchWriteRepository {
       };
 
       if (error || !data) {
+        if (error?.message.includes("match_scoring_venue_locked")) {
+          throw new SupabaseMatchWriteError(SCORING_VENUE_LOCKED_MESSAGE, "scoring_venue_locked");
+        }
         throw new SupabaseMatchWriteError("COULD NOT SAVE MATCH", "write_failed");
       }
 

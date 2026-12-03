@@ -777,7 +777,7 @@ test("Match Story persistence is isolated, idempotent and hooked after finalisat
     "app/api/admin/apk-imports/[importId]/finalize/route.ts",
     "utf8"
   );
-  const finaliseIndex = finaliseRoute.indexOf("finalizeAtomically(plan)");
+  const finaliseIndex = finaliseRoute.indexOf("finalizeAtomically(plan,");
   const storyIndex = finaliseRoute.indexOf(
     "await safelyCreateMatchStoryAfterOfficialFinalisation",
     finaliseIndex

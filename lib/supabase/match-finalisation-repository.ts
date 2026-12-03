@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { SCORING_VENUE_LOCKED_MESSAGE } from "../venues";
 import type { FinalisationPlan } from "@/lib/supabase/match-finalisation-plan";
 import type {
   SupabaseCareerStatsRow,
@@ -27,6 +28,7 @@ export class SupabaseMatchFinalisationError extends Error {
       | "not_allowed"
       | "validation_failed"
       | "stale_match"
+      | "scoring_venue_locked"
       | "stale_career"
       | "active_crown"
       | "already_applied"
@@ -214,15 +216,24 @@ export class SupabaseMatchFinalisationRepository {
     return Boolean(data);
   }
 
-  async finalizeAtomically(plan: FinalisationPlan): Promise<AtomicFinalisationResult> {
-    const { data, error } = (await this.client.rpc("finalize_match_atomic", {
-      finalisation_plan: plan
-    })) as unknown as {
+  async finalizeAtomically(
+    plan: FinalisationPlan,
+    indoor?: { client: SupabaseClient; adminUserId: string }
+  ): Promise<AtomicFinalisationResult> {
+    const { data, error } = (await (indoor
+      ? indoor.client.rpc("finalize_trusted_indoor_match", {
+          finalisation_plan: plan,
+          admin_user_id: indoor.adminUserId
+        })
+      : this.client.rpc("finalize_match_atomic", { finalisation_plan: plan }))) as unknown as {
       data: unknown;
       error: SupabaseErrorLike | null;
     };
 
     if (error) {
+      if (error.message.includes("match_scoring_venue_locked")) {
+        throw new SupabaseMatchFinalisationError(SCORING_VENUE_LOCKED_MESSAGE, "scoring_venue_locked");
+      }
       const code = error.message.includes("stale_career")
         ? "stale_career"
         : error.message.includes("stale_match")

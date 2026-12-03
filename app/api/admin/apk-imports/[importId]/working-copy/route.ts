@@ -14,6 +14,7 @@ import {
 } from "@/lib/app-sync/review-working-copy";
 import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
 import { isIndoorScoringContract } from "@/lib/indoor-xp";
+import { APK_REVIEW_CONFLICT, matchesApkReviewRevision, readApkReviewRevision } from "@/lib/app-sync/review-revision";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   SupabaseApkImportError,
@@ -33,7 +34,8 @@ function redirectToImport(
     new URL(
       `/admin/apk-imports/${importId}?${key}=${encodeURIComponent(message)}`,
       request.url
-    )
+    ),
+    303
   );
 }
 
@@ -41,16 +43,6 @@ function getInningsKey(formData: FormData): EditableInningsKey {
   return formData.get("inningsKey") === "inningsBEvents"
     ? "inningsBEvents"
     : "inningsAEvents";
-}
-
-function getExpectedReviewVersion(formData: FormData): number {
-  const parsed = Number.parseInt(String(formData.get("expectedReviewVersion") ?? ""), 10);
-
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new SupabaseApkImportError("REVIEW COPY VERSION REQUIRED", "invalid_request");
-  }
-
-  return parsed;
 }
 
 function findEvent(payload: AppSyncMatchPayload, inningsKey: EditableInningsKey, eventId: string) {
@@ -91,6 +83,11 @@ export async function POST(
       throw new SupabaseApkImportError("APK IMPORT NOT FOUND", "not_found");
     }
 
+    const revision = readApkReviewRevision(formData);
+    if (!revision || !matchesApkReviewRevision(importRecord, revision)) {
+      throw new SupabaseApkImportError(APK_REVIEW_CONFLICT, "conflict");
+    }
+
     if (importRecord.reviewStatus !== "pending_review") {
       throw new SupabaseApkImportError(
         "ONLY PENDING APK IMPORTS CAN BE EDITED",
@@ -106,14 +103,6 @@ export async function POST(
     }
 
     let payload = getApkReviewPayload(importRecord);
-    const expectedReviewVersion = getExpectedReviewVersion(formData);
-
-    if ((importRecord.reviewVersion ?? 0) !== expectedReviewVersion) {
-      throw new SupabaseApkImportError(
-        "This match was changed in another Admin session. Reload the latest version before saving your changes.",
-        "conflict"
-      );
-    }
 
     const inningsKey = getInningsKey(formData);
     const eventId = String(formData.get("eventId") ?? "");
@@ -172,8 +161,8 @@ export async function POST(
       validationResult: assembly.validationResult,
       matchDate: assembly.matchDate,
       userId: data.user.id,
-      sourceSyncVersion: importRecord.syncVersion,
-      expectedReviewVersion
+      sourceSyncVersion: revision.syncVersion,
+      expectedReviewVersion: revision.reviewVersion
     });
 
     revalidatePath("/admin/apk-imports");
@@ -181,6 +170,10 @@ export async function POST(
 
     return redirectToImport(request, importId, "APK review working copy updated.", "ok");
   } catch (error) {
+    if (error instanceof SupabaseApkImportError && error.code === "conflict" &&
+        !request.headers.get("accept")?.includes("text/html")) {
+      return NextResponse.json({ ok: false, code: error.code, message: error.message }, { status: 409 });
+    }
     return redirectToImport(request, importId, saveErrorMessage(error), "error");
   }
 }

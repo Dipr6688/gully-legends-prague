@@ -287,6 +287,10 @@ function createBowlingEntry(
   };
 }
 
+function hasRecordedDeliveries(quickScoring: MatchRecord["quickScoring"]): boolean {
+  return Boolean(quickScoring?.inningsAEvents.length || quickScoring?.inningsBEvents.length);
+}
+
 function getFormValuesFromMatch(match: MatchRecord): MockMatchFormValues {
   return {
     matchDate: match.matchDate,
@@ -537,6 +541,9 @@ export function MockMatchEntryForm({
   const [quickScoring, setQuickScoring] = useState(
     () => initialMatch?.quickScoring ?? createEmptyQuickScoringMetadata()
   );
+  const [venueLockedAfterScoring, setVenueLockedAfterScoring] = useState(
+    () => initialMatch?.scoringVenueLocked === true || hasRecordedDeliveries(initialMatch?.quickScoring)
+  );
   const [confirmQuickBoundary, setConfirmQuickBoundary] = useState(false);
   const [quickDropFielderId, setQuickDropFielderId] = useState("");
   const [setupExpanded, setSetupExpanded] = useState(
@@ -729,6 +736,7 @@ export function MockMatchEntryForm({
     );
     setBattingFirstTeamId(initialMatch.battingFirstTeamId ?? "");
     setQuickScoring(initialMatch.quickScoring ?? createEmptyQuickScoringMetadata());
+    setVenueLockedAfterScoring(initialMatch.scoringVenueLocked === true || hasRecordedDeliveries(initialMatch.quickScoring));
     setSetupExpanded(
       !(
         initialMatch.quickScoring?.setupLocked === true ||
@@ -2590,6 +2598,7 @@ export function MockMatchEntryForm({
   function updateQuickScoring(nextQuickScoring: typeof quickScoring) {
     if (isLocked) return;
 
+    if (hasRecordedDeliveries(nextQuickScoring)) setVenueLockedAfterScoring(true);
     setQuickScoring(nextQuickScoring);
     void autosaveQuickScoring(nextQuickScoring);
   }
@@ -3039,6 +3048,10 @@ export function MockMatchEntryForm({
 
     const record: MatchRecord = {
       id: overrides.matchId ?? matchId,
+      ...(!supabaseWriteMode && {
+        scoringVenueLocked: hasRecordedDeliveries(persistedQuickScoring) ||
+          ((overrides.matchId ?? matchId) === matchId && venueLockedAfterScoring)
+      }),
       isDemo: isDemoMatch,
       isDemoTestMatch,
       matchDate: recordValues.matchDate,
@@ -3455,8 +3468,10 @@ export function MockMatchEntryForm({
                 battingMode: values.battingMode || DEFAULT_BATTING_MODE,
                 inningsPhase: quickScoring.inningsPhase ?? "first_innings",
                 setupLocked: true,
-                indoorScoringVersion: indoorXPEnabled && values.venueId === "indoor-dome"
-                  ? INDOOR_SCORING_VERSION : undefined,
+                indoorScoringVersion: venueLockedAfterScoring
+                  ? quickScoring.indoorScoringVersion
+                  : indoorXPEnabled && values.venueId === "indoor-dome"
+                    ? INDOOR_SCORING_VERSION : undefined,
                 setupLockedAt:
                   quickScoring.setupLockedAt ?? new Date().toISOString()
               }
@@ -3620,6 +3635,7 @@ export function MockMatchEntryForm({
       }
 
       setMatchId(restartMatchId);
+      setVenueLockedAfterScoring(false);
       setValues(restartValues);
       setAvailablePlayerIds(availablePlayerIds);
       setTeamA(teamA);
@@ -3656,6 +3672,7 @@ export function MockMatchEntryForm({
     }
 
     setMatchId(createLocalMatchId());
+    setVenueLockedAfterScoring(false);
     setSupabaseUpdatedAt(null);
     setValues(createInitialFormValues(savedMatches, currentVenueId));
     setAvailablePlayerIds([]);
@@ -4324,7 +4341,7 @@ export function MockMatchEntryForm({
             <select
               name="venueId"
               value={values.venueId}
-              disabled={isRosterLocked}
+              disabled={isRosterLocked || venueLockedAfterScoring}
               required
               onChange={(event) =>
                 setValues((current) => ({

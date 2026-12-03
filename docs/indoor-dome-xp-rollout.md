@@ -10,9 +10,9 @@ database, never a Preview deployment wired to Production writes.
 The website opts in an explicitly saved Dome match on Start Match. The server
 requires the saved match and submitted deliveries to agree before replaying the
 deliveries and preparing the atomic award. No global venue setting, date, free
-text, or unqualified APK upload activates the indoor policy. Untagged matches at
-The Dome keep the existing date-based XP policy. Once stored, official awards
-and raw category points do not depend on the flag.
+text, or unqualified APK upload activates the indoor policy. Existing official
+awards and raw category points do not depend on the flag. New official Dome
+matches require an active flag and scoring contract version 1.
 
 ## Future APK contract
 
@@ -55,14 +55,56 @@ current policy caps positive fielding rewards first, then subtracts every
 confirmed drop without a fielding-only floor. There is no retroactive
 evidence for past genuine boundaries or drops.
 
-Apply the prepared `20261203120000_guard_indoor_apk_finalisation.sql` migration
-to staging before enabling indoor APK finalisation. Its new Admin-only wrapper
-checks the exact expected review/sync versions under the import row lock and
-delegates to the unchanged official RPC. Verify a newer upload or review save
-arriving during finalisation is rejected in staging.
+Use `20261203123000_bind_reviewed_match_finalisation.sql` followed by
+`20261203130000_lock_scored_match_venue.sql` in isolated staging, before running
+the updated website. The first preserves the legacy Open Field RPC signatures, revokes the first Dome
+wrapper if present, and makes new Dome awards require trusted, server-only
+RPCs. Configure the staging project's `SUPABASE_SERVICE_ROLE_KEY` server-side.
+The website checks the flag and replays deliveries; PostgreSQL verifies the
+displayed revision under row lock and writes through the existing award engine.
 
-No table or column changes are needed: the metadata and XP breakdown are
-optional fields in existing JSONB. Keep previous match applications,
+The second adds the database-owned `matches.scoring_venue_locked` flag. Either
+innings' first saved delivery sets it; Undo cannot clear it. An already-live row
+with recorded deliveries is protected on its next write. If all deliveries were
+removed before this guard existed, the previous schema has no reliable evidence
+that scoring had ever begun. Persist any venue or policy changes separately
+before saving a delivery. No historical rows are backfilled.
+
+An earlier pending import continues to hold same-day numbering. Keep an
+earlier disabled Dome import for later, or explicitly reject it before
+finalising a later Open Field game. Resync cannot reopen that rejected Dome
+import. This policy does not renumber official matches.
+
+Delivery metadata and XP breakdowns remain in existing JSONB. Keep previous match applications,
 crown snapshots and the November batting adjustment untouched. After staging
 and device parity, enable only for future opted-in matches, verify the first
 official awards against the ledger, and then release the compatible APK.
+
+## Isolated verification
+
+The ordered allowlist is in
+[`tools/test-dome-finalisation-db.mjs`](../tools/test-dome-finalisation-db.mjs).
+Do not include the historical transfers, adjustment activation, or deferred
+POM correction. Run `npm.cmd run test`, point `PGLITE_MODULE` to an extracted
+PGlite `dist/index.js` entry (verified with 0.6.1), and run
+`node tools/test-dome-finalisation-db.mjs`. Its fresh in-memory PostgreSQL
+database uses dummy data, one session, and an auth shim; it cannot connect to
+Production.
+
+Before any activation, repeat in a disposable Supabase stack using its actual
+auth roles and PostgREST and two independent sessions:
+
+1. With the flag off, verify Dome finalisation is unavailable and cannot award
+   via old RPCs. Reject a held earlier Dome import, resync it, then finalise the
+   later Open Field game without changing any existing numbers.
+2. With the flag on locally, start a finalisation or review save at a known
+   revision. Race a higher sync or review revision in the other session in
+   both lock orders. If the edit wins, the old award must fail. If finalisation
+   wins, a later upload must remain correction pending with the official link.
+3. Submit the same finalisation twice concurrently. Verify one award and one
+   idempotent retry, one official match, and one ledger row per player.
+   Repeat with distinct same-day Dome and Open Field imports to verify that
+   the earlier pending rule and numbering hold.
+4. Race a first-delivery save and a pre-delivery venue change in separate
+   sessions. Once the delivery commits, direct updates and finalisation with a
+   different venue or scoring version must fail, including after Undo.

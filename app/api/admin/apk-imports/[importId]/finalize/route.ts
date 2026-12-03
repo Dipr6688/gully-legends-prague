@@ -13,6 +13,8 @@ import {
 import { isValidIsoCalendarDate } from "@/lib/app-sync/prague-date";
 import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
 import { isIndoorScoringContract } from "@/lib/indoor-xp";
+import { APK_REVIEW_CONFLICT, matchesApkReviewRevision, readApkReviewRevision } from "@/lib/app-sync/review-revision";
+import { createIndoorFinalisationClient } from "@/lib/supabase/indoor-finalisation-client";
 import { validateSupabaseMatchPayload } from "@/lib/admin/supabase-data-check";
 import { buildFinalisationPlan } from "@/lib/supabase/match-finalisation-plan";
 import { safelyCreateMatchStoryAfterOfficialFinalisation } from "@/lib/supabase/match-story-finalisation";
@@ -38,7 +40,8 @@ function redirectToImport(
     new URL(
       `/admin/apk-imports/${importId}?${key}=${encodeURIComponent(message)}`,
       request.url
-    )
+    ),
+    303
   );
 }
 
@@ -50,16 +53,6 @@ function getPlayedPlayerIds(match: MatchRecord): string[] {
         .map((performance) => performance.playerId)
     )
   ).sort();
-}
-
-function parseExpectedReviewVersion(value: FormDataEntryValue | null): number | null {
-  const rawValue = String(value ?? "").trim();
-
-  if (!rawValue) return null;
-
-  const parsed = Number.parseInt(rawValue, 10);
-
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
 function revalidateFinalisedImportPages(importId: string, matchId: string, playerIds: string[]) {
@@ -99,9 +92,7 @@ export async function POST(
   const formData = await request.formData();
   const correctedMatchDate = String(formData.get("matchDate") ?? "").trim();
   const selectedPom = String(formData.get("playerOfMatchId") ?? "").trim() || null;
-  const expectedReviewVersion = parseExpectedReviewVersion(
-    formData.get("expectedReviewVersion")
-  );
+  const revision = readApkReviewRevision(formData);
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase.auth.getUser();
 
@@ -129,30 +120,15 @@ export async function POST(
       );
     }
 
-    if (
-      importRecord.reviewStatus !== "pending_review" &&
-      importRecord.reviewStatus !== "finalised"
-    ) {
+    if (!revision || !matchesApkReviewRevision(importRecord, revision) ||
+        isApkReviewWorkingCopyStale(importRecord)) {
+      throw new SupabaseApkImportError(APK_REVIEW_CONFLICT, "conflict");
+    }
+
+    if (importRecord.reviewStatus !== "pending_review" && importRecord.reviewStatus !== "finalised") {
       throw new SupabaseApkImportError(
         "ONLY PENDING APK IMPORTS CAN BE FINALISED",
         "not_allowed"
-      );
-    }
-
-    if (isApkReviewWorkingCopyStale(importRecord)) {
-      throw new SupabaseApkImportError(
-        "A NEWER APK SYNC VERSION IS AVAILABLE. Reset or review the latest raw APK data before finalising.",
-        "not_allowed"
-      );
-    }
-
-    if (
-      importRecord.reviewStatus === "pending_review" &&
-      expectedReviewVersion !== (importRecord.reviewVersion ?? 0)
-    ) {
-      throw new SupabaseApkImportError(
-        "This match was changed in another Admin session. Reload the latest version before finalising.",
-        "conflict"
       );
     }
 
@@ -168,6 +144,9 @@ export async function POST(
     const officialMatchId = buildApkOfficialMatchId(importRecord.id);
     const payload = getApkReviewPayload(importRecord);
     const indoorContract = isIndoorScoringContract(payload.venueId, payload.indoorScoringVersion);
+    if (payload.venueId === "indoor-dome" && !indoorContract && importRecord.reviewStatus !== "finalised") {
+      throw new SupabaseApkImportError("Dome finalisation requires indoor scoring version 1.", "not_allowed");
+    }
     const indoorEnabled = isIndoorXPEnabled() && indoorContract;
     if (indoorContract && !indoorEnabled && importRecord.reviewStatus !== "finalised") {
       throw new SupabaseApkImportError("Dome XP is not active.", "not_allowed");
@@ -211,9 +190,11 @@ export async function POST(
     const result = await apkRepository.finalizeImportAtomically({
       importId,
       finalisationPlan: plan,
-      indoorReview: indoorContract ? {
-        syncVersion: importRecord.syncVersion,
-        reviewVersion: importRecord.reviewVersion ?? 0
+      revision,
+      indoor: indoorContract && importRecord.reviewStatus !== "finalised" ? {
+        client: createIndoorFinalisationClient(),
+        adminUserId: data.user.id,
+        allowNewAwards: indoorEnabled
       } : undefined
     });
     await safelyCreateMatchStoryAfterOfficialFinalisation({
@@ -237,6 +218,10 @@ export async function POST(
       "ok"
     );
   } catch (error) {
+    if (error instanceof SupabaseApkImportError && error.code === "conflict" &&
+        !request.headers.get("accept")?.includes("text/html")) {
+      return NextResponse.json({ ok: false, code: error.code, message: error.message }, { status: 409 });
+    }
     return redirectToImport(request, importId, finalisationErrorMessage(error), "error");
   }
 }
