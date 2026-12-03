@@ -1,4 +1,11 @@
 import { isBowlingOverComplete } from "./match-records";
+import {
+  getIndoorOverQualityXP,
+  getIndoorStrikeRateXP,
+  getIndoorXPEvidence,
+  INDOOR_XP_RULES,
+  type IndoorXPEvidence
+} from "./indoor-xp";
 import type {
   BowlingOver,
   FinalisedPlayerMatchRecord,
@@ -69,6 +76,7 @@ export type XPMatchContext = {
   overs?: BowlingOver[];
   matchDate?: string;
   xpRuleVersion?: XPRuleVersion;
+  indoorEvidence?: IndoorXPEvidence;
 };
 
 export function formatPercentage(value: number): string {
@@ -618,6 +626,73 @@ function shouldAwardWinBonus(
   return Boolean(context.teamWon);
 }
 
+function calculateIndoorMatchXP(
+  performances: PlayerMatchPerformance[],
+  context: XPMatchContext,
+  evidence: IndoorXPEvidence,
+  isShared: boolean
+): PlayerMatchXPBreakdown {
+  const rules = INDOOR_XP_RULES;
+  const performance = aggregateSharedPerformance(performances);
+  let rawRegular = 0;
+  let battingMilestoneXP = 0;
+  let battingBoundaryXP = 0;
+  let battingStrikeRateXP = 0;
+  let duckPenaltyXP = 0;
+  for (const inning of performances) {
+    if (!inning.didBat) continue;
+    const runs = safeInteger(inning.runs);
+    const batting = evidence.batting[inning.teamId].get(inning.playerId);
+    rawRegular += runs * rules.pointsPerRun;
+    battingMilestoneXP += rules.milestones.reduce((sum, [target, points]) =>
+      sum + (runs >= target ? points : 0), 0);
+    battingBoundaryXP += batting?.boundaryXP ?? 0;
+    battingStrikeRateXP += getIndoorStrikeRateXP(runs, batting?.balls ?? 0);
+    if (runs === 0 && inning.wasOut) duckPenaltyXP += rules.duck;
+  }
+  const battingRunsXP = Math.min(rawRegular, rules.regularBattingCap);
+  const battingAdjustments = battingMilestoneXP + battingBoundaryXP + battingStrikeRateXP + duckPenaltyXP;
+  const wicketXP = safeInteger(performance.wickets) * rules.wicket;
+  const hatTrickXP = safeInteger(performance.hatTricks) * rules.hatTrick;
+  let rawPositiveOverQualityPoints = 0;
+  let rawNegativeOverQualityPoints = 0;
+  for (const over of context.overs ?? []) {
+    if (over.legalBalls !== 6 || !isBowlingOverComplete(over)) continue;
+    const quality = getIndoorOverQualityXP(safeInteger(over.runsConceded));
+    rawPositiveOverQualityPoints += Math.max(0, quality);
+    rawNegativeOverQualityPoints += Math.min(0, quality);
+  }
+  const expensiveOverPenaltyXP = Math.max(rawNegativeOverQualityPoints, rules.negativeOverQualityFloor);
+  const overQualityXP =
+    Math.min(rawPositiveOverQualityPoints, rules.positiveOverQualityCap) + expensiveOverPenaltyXP;
+  const positiveFielding =
+    safeInteger(performance.catches) * rules.catch +
+    safeInteger(performance.runOuts) * rules.runOut +
+    safeInteger(performance.stumpings) * rules.stumping;
+  const droppedCatchXP = (evidence.droppedCatches.get(performance.playerId) ?? 0) * rules.droppedCatch;
+  const fieldingXP = Math.min(positiveFielding, rules.positiveFieldingCap) + droppedCatchXP;
+  const participationXP = XP_V2_RULES.participation;
+  const winBonusXP = !isShared && shouldAwardWinBonus(performance, context) ? XP_V2_RULES.winBonus : 0;
+  const playerOfMatchXP = performance.playerOfMatch ? XP_V2_RULES.playerOfMatch : 0;
+  const rawTotalXP = participationXP + winBonusXP + playerOfMatchXP + battingRunsXP +
+    battingAdjustments + wicketXP + hatTrickXP + overQualityXP + fieldingXP;
+
+  return {
+    xpRuleVersion: "v2",
+    xpPolicy: "indoor-dome",
+    participationXP, winBonusXP, playerOfMatchXP,
+    battingRunsXP, battingMilestoneXP, battingBoundaryXP, battingStrikeRateXP, duckPenaltyXP,
+    wicketXP, hatTrickXP, maidenXP: 0, expensiveOverPenaltyXP, overQualityXP,
+    rawPositiveOverQualityPoints, rawNegativeOverQualityPoints,
+    fieldingXP, droppedCatchXP,
+    rawBattingPoints: rawRegular + battingAdjustments,
+    rawBowlingPoints: wicketXP + hatTrickXP + rawPositiveOverQualityPoints + rawNegativeOverQualityPoints,
+    rawFieldingPoints: positiveFielding + droppedCatchXP,
+    rawTotalXP,
+    awardedXP: clampAwardedMatchXP(rawTotalXP, "v2")
+  };
+}
+
 export function calculatePlayerMatchXP(
   performance: PlayerMatchPerformance,
   context: XPMatchContext = {}
@@ -626,6 +701,10 @@ export function calculatePlayerMatchXP(
 
   if (!performance.played || context.result?.type === "no_result") {
     return createEmptyXPBreakdown(xpRuleVersion);
+  }
+
+  if (context.indoorEvidence) {
+    return calculateIndoorMatchXP([performance], context, context.indoorEvidence, false);
   }
 
   return xpRuleVersion === "v2"
@@ -681,6 +760,10 @@ export function calculateSharedPlayerMatchXP(
 
   if (playedPerformances.length === 0 || context.result?.type === "no_result") {
     return createEmptyXPBreakdown(xpRuleVersion);
+  }
+
+  if (context.indoorEvidence) {
+    return calculateIndoorMatchXP(playedPerformances, context, context.indoorEvidence, true);
   }
 
   if (xpRuleVersion === "v2") {
@@ -839,7 +922,7 @@ export function calculatePrePomPerformanceScore(
     { ...context, xpRuleVersion }
   );
 
-  return xpRuleVersion === "v2"
+  return xpRuleVersion === "v2" || breakdown.xpPolicy === "indoor-dome"
     ? breakdown.participationXP +
         breakdown.winBonusXP +
         (breakdown.rawBattingPoints ?? 0) +
@@ -861,7 +944,7 @@ export function calculatePrePomSharedPerformanceScore(
     { ...context, xpRuleVersion }
   );
 
-  return xpRuleVersion === "v2"
+  return xpRuleVersion === "v2" || breakdown.xpPolicy === "indoor-dome"
     ? breakdown.participationXP +
         (breakdown.rawBattingPoints ?? 0) +
         (breakdown.rawBowlingPoints ?? 0) +
@@ -876,17 +959,23 @@ export function calculateMatchXP(
   return calculatePlayerMatchXP(performance, context).awardedXP;
 }
 
-export function withAuthoritativeXPBreakdowns(match: MatchRecord): MatchRecord {
+export function withAuthoritativeXPBreakdowns(match: MatchRecord, indoorEnabled = false): MatchRecord {
   if (match.status !== "finalised") return match;
 
+  const indoorEvidence = getIndoorXPEvidence(match, indoorEnabled);
   const allBowlingOvers = [
     ...match.teams.teamA.bowlingOvers,
     ...match.teams.teamB.bowlingOvers
   ];
-  const originalTeamPerformances = [
-    ...match.teams.teamA.playerPerformances,
-    ...match.teams.teamB.playerPerformances
-  ];
+  const indoorPomIds = indoorEvidence
+    ? new Set((match.finalisedPlayerRecords ?? []).filter((record) => record.playerOfMatch).map((record) => record.playerId))
+    : null;
+  const withOfficialPomFlag = (performance: PlayerMatchPerformance) => indoorPomIds
+    ? { ...performance, playerOfMatch: indoorPomIds.has(performance.playerId) }
+    : performance;
+  const teamAPerformances = match.teams.teamA.playerPerformances.map(withOfficialPomFlag);
+  const teamBPerformances = match.teams.teamB.playerPerformances.map(withOfficialPomFlag);
+  const originalTeamPerformances = [...teamAPerformances, ...teamBPerformances];
   const everSharedPlayerIds = new Set([
     ...(match.everSharedPlayerIds ?? []),
     ...(match.sharedPlayerId ? [match.sharedPlayerId] : [])
@@ -899,7 +988,8 @@ export function withAuthoritativeXPBreakdowns(match: MatchRecord): MatchRecord {
       overs: allBowlingOvers.filter(
         (over) => over.bowlerId === performance.playerId
       ),
-      matchDate: match.matchDate
+      matchDate: match.matchDate,
+      indoorEvidence
     };
 
     return everSharedPlayerIds.has(performance.playerId)
@@ -928,7 +1018,8 @@ export function withAuthoritativeXPBreakdowns(match: MatchRecord): MatchRecord {
         ? calculateSharedPlayerMatchXP(playerContexts, {
             result: match.result,
             overs: playerOvers,
-            matchDate: match.matchDate
+            matchDate: match.matchDate,
+            indoorEvidence
           })
         : calculateForPerformance(record)
     };
@@ -939,7 +1030,7 @@ export function withAuthoritativeXPBreakdowns(match: MatchRecord): MatchRecord {
     teams: {
       teamA: {
         ...match.teams.teamA,
-        playerPerformances: match.teams.teamA.playerPerformances.map(
+        playerPerformances: teamAPerformances.map(
           (performance) => ({
             ...performance,
             xpBreakdown: calculateForPerformance(performance)
@@ -948,7 +1039,7 @@ export function withAuthoritativeXPBreakdowns(match: MatchRecord): MatchRecord {
       },
       teamB: {
         ...match.teams.teamB,
-        playerPerformances: match.teams.teamB.playerPerformances.map(
+        playerPerformances: teamBPerformances.map(
           (performance) => ({
             ...performance,
             xpBreakdown: calculateForPerformance(performance)

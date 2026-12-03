@@ -3,6 +3,7 @@ import { Card } from "@/components/ui/Card";
 import { VenuePageBackground } from "@/components/venues/VenuePageBackground";
 import { requireAdmin } from "@/lib/admin/auth";
 import { isSupabaseDataSource } from "@/lib/data-source";
+import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
 import { loadPublicSupabaseReadData } from "@/lib/supabase/public-read-data";
 import { loadPublicCurrentVenueId } from "@/lib/supabase/venue-settings-repository";
 import { DEFAULT_VENUE_ID } from "@/lib/venues";
@@ -49,6 +50,7 @@ export default async function NewMatchPage() {
           matches={data?.matches}
           isAdmin
           currentVenueId={currentVenueId}
+          indoorXPEnabled={isIndoorXPEnabled()}
         />
       </div>
     </VenuePageBackground>

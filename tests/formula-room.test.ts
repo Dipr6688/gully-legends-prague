@@ -64,7 +64,7 @@ test("Stats page renders the Formula Room instead of placeholder cards", () => {
   const page = statsPageSource();
   const formulaRoom = formulaRoomSource();
 
-  assert.match(page, /<FormulaRoom \/>/);
+  assert.match(page, /<FormulaRoom indoorXPEnabled=\{isIndoorXPEnabled\(\)\} \/>/);
   assert.match(formulaRoom, /FORMULA ROOM/);
   assert.match(formulaRoom, /Decode the rules behind XP, Levels, Player Power and match calculations/);
   assert.doesNotMatch(formulaRoom, /Rating starts at 0\/100/);
@@ -234,7 +234,7 @@ test("XP Engine presents XP v2 as current and covers every public rule", () => {
   assert.match(dataNumberOverrideBlock, /\.formula-compact-table strong\.data-number/);
   assert.match(dataNumberOverrideBlock, /\.formula-range-compact strong\.data-number-strong/);
 
-  assert.doesNotMatch(formulaRoom, /XP_RULES/);
+  assert.doesNotMatch(formulaRoom, /\bXP_RULES\b/);
   assert.doesNotMatch(formulaRoom, /Ordinary batting XP cap/);
   assert.doesNotMatch(formulaRoom, /Over Damage Penalties/);
   assert.doesNotMatch(formulaRoom, /Combined fielding cap/);

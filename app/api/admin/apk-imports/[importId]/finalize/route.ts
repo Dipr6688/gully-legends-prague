@@ -11,6 +11,9 @@ import {
   isApkReviewWorkingCopyStale
 } from "@/lib/app-sync/review-working-copy";
 import { isValidIsoCalendarDate } from "@/lib/app-sync/prague-date";
+import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
+import { isIndoorScoringContract } from "@/lib/indoor-xp";
+import { validateSupabaseMatchPayload } from "@/lib/admin/supabase-data-check";
 import { buildFinalisationPlan } from "@/lib/supabase/match-finalisation-plan";
 import { safelyCreateMatchStoryAfterOfficialFinalisation } from "@/lib/supabase/match-story-finalisation";
 import { SupabaseMatchStoryRepository } from "@/lib/supabase/match-story-repository";
@@ -163,8 +166,15 @@ export async function POST(
     }
 
     const officialMatchId = buildApkOfficialMatchId(importRecord.id);
+    const payload = getApkReviewPayload(importRecord);
+    const indoorContract = isIndoorScoringContract(payload.venueId, payload.indoorScoringVersion);
+    const indoorEnabled = isIndoorXPEnabled() && indoorContract;
+    if (indoorContract && !indoorEnabled && importRecord.reviewStatus !== "finalised") {
+      throw new SupabaseApkImportError("Dome XP is not active.", "not_allowed");
+    }
     const assembly = assemblePendingImportMatch({
-      payload: getApkReviewPayload(importRecord),
+      payload,
+      indoorEnabled,
       matchId: officialMatchId,
       matchDate,
       matchNumber: null,
@@ -178,20 +188,33 @@ export async function POST(
       );
     }
 
-    const playerIds = getPlayedPlayerIds(assembly.derivedMatch);
+    const linkedMatch = indoorContract && importRecord.reviewStatus === "finalised" && importRecord.finalisedMatchId
+      ? await finalisationRepository.getMatch(importRecord.finalisedMatchId)
+      : null;
+    const storedMatch = linkedMatch?.status === "finalised" && linkedMatch.stats_applied_at
+      ? validateSupabaseMatchPayload(linkedMatch).match
+      : null;
+    const finalMatch = storedMatch ?? assembly.derivedMatch;
+    const playerIds = getPlayedPlayerIds(finalMatch);
     const [careerRows, existingApplications] = await Promise.all([
       finalisationRepository.getCareerRows(playerIds),
-      finalisationRepository.getMatchApplications(assembly.derivedMatch.id)
+      finalisationRepository.getMatchApplications(finalMatch.id)
     ]);
     const plan = buildFinalisationPlan({
-      finalMatch: assembly.derivedMatch,
+      finalMatch,
       expectedMatchUpdatedAt: null,
       careerRows,
-      existingApplications
+      existingApplications,
+      indoorEnabled,
+      preserveAppliedIndoor: Boolean(storedMatch)
     });
     const result = await apkRepository.finalizeImportAtomically({
       importId,
-      finalisationPlan: plan
+      finalisationPlan: plan,
+      indoorReview: indoorContract ? {
+        syncVersion: importRecord.syncVersion,
+        reviewVersion: importRecord.reviewVersion ?? 0
+      } : undefined
     });
     await safelyCreateMatchStoryAfterOfficialFinalisation({
       repository: new SupabaseMatchStoryRepository(supabase),

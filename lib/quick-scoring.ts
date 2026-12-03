@@ -3,6 +3,7 @@ import {
   getPerformanceKey,
   sanitizeRuns
 } from "./match-records";
+import { getDeliveryAnnotationError } from "./delivery-annotations";
 import type {
   BattingMode,
   BowlingOver,
@@ -370,6 +371,20 @@ export function deriveQuickScoringInnings({
 
     if (!eligibility && bowlingPlayerIds && !bowlingPlayerIds.includes(event.bowlerId)) {
       missingInformation.push(`Event ${event.sequence} has an ineligible bowler.`);
+      continue;
+    }
+
+    const annotationError = getDeliveryAnnotationError(event);
+    if (annotationError) {
+      missingInformation.push(`Event ${event.sequence}: ${annotationError}`);
+      continue;
+    }
+
+    if (event.fieldingEvents?.some(({ fielderId }) =>
+      !eventEligibleFieldingPlayerIds.includes(fielderId) ||
+      fielderId === event.strikerId || fielderId === event.nonStrikerId
+    )) {
+      missingInformation.push(`Event ${event.sequence} has an ineligible dropped-catch fielder.`);
       continue;
     }
 

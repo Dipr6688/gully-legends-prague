@@ -1,5 +1,7 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
+import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
+import { getWebsiteIndoorScoringError } from "@/lib/indoor-match-finalisation";
 import { isAdminWithClient } from "@/lib/admin/auth";
 import { validateMatchOnServer } from "@/server/match-validation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -205,6 +207,10 @@ export async function POST(request: Request) {
 
   try {
     if (body.operation === "save") {
+      const indoorError = getWebsiteIndoorScoringError(body.match, isIndoorXPEnabled());
+      if (indoorError) {
+        return NextResponse.json({ ok: false, code: "validation_failed", message: indoorError }, { status: 400 });
+      }
       const validation = validateMatchOnServer(validationInputFromMatch(body.match));
 
       if (!validation.ok) {

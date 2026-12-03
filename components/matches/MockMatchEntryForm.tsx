@@ -107,8 +107,11 @@ import {
 import {
   calculateMatchXP,
   calculatePlayerMatchXP,
-  calculateSharedPlayerMatchXP
+  calculateSharedPlayerMatchXP,
+  withAuthoritativeXPBreakdowns,
+  type XPMatchContext
 } from "@/lib/progression";
+import { getIndoorXPEvidence, INDOOR_SCORING_VERSION } from "@/lib/indoor-xp";
 import { getPlayerOfMatchRecommendation } from "@/lib/player-of-match";
 import type {
   BattingMode,
@@ -123,6 +126,7 @@ import type {
   MockMatchFormValues,
   PlayerMatchPerformance,
   PlayerMatchXPBreakdown,
+  QuickScoringEvent,
   QuickScoringDismissalType,
   TeamInnings,
   TeamId
@@ -485,12 +489,14 @@ export function MockMatchEntryForm({
   initialMatch = null,
   matches: suppliedMatches,
   isAdmin = true,
-  currentVenueId = DEFAULT_VENUE_ID
+  currentVenueId = DEFAULT_VENUE_ID,
+  indoorXPEnabled = false
 }: {
   initialMatch?: MatchRecord | null;
   matches?: MatchRecord[];
   isAdmin?: boolean;
   currentVenueId?: VenueId;
+  indoorXPEnabled?: boolean;
 } = {}) {
   const router = useRouter();
   const supabaseWriteMode = isSupabaseDataSource();
@@ -531,6 +537,8 @@ export function MockMatchEntryForm({
   const [quickScoring, setQuickScoring] = useState(
     () => initialMatch?.quickScoring ?? createEmptyQuickScoringMetadata()
   );
+  const [confirmQuickBoundary, setConfirmQuickBoundary] = useState(false);
+  const [quickDropFielderId, setQuickDropFielderId] = useState("");
   const [setupExpanded, setSetupExpanded] = useState(
     () =>
       !(
@@ -1131,6 +1139,10 @@ export function MockMatchEntryForm({
     () => [...bowlingOvers.teamA, ...bowlingOvers.teamB],
     [bowlingOvers.teamA, bowlingOvers.teamB]
   );
+  const indoorEvidence = useMemo(
+    () => getIndoorXPEvidence({ venueId: values.venueId, quickScoring }, indoorXPEnabled),
+    [values.venueId, quickScoring, indoorXPEnabled]
+  );
   const playerOfMatchRecommendation = useMemo(
     () =>
       getPlayerOfMatchRecommendation({
@@ -1138,10 +1150,17 @@ export function MockMatchEntryForm({
         allBowlingOvers,
         result: liveResult,
         sharedPlayerId,
-        matchDate: values.matchDate
+        matchDate: values.matchDate,
+        indoorEvidence
       }),
-    [allBowlingOvers, liveResult, performanceList, sharedPlayerId, values.matchDate]
+    [allBowlingOvers, liveResult, performanceList, sharedPlayerId, values.matchDate, indoorEvidence]
   );
+  const indoorXPPreview = useMemo(() => indoorEvidence ? Object.fromEntries(
+    aggregateFinalisedPlayerRecords({
+      performances: performanceList, allBowlingOvers, result: liveResult,
+      sharedPlayerId, appliedAt: "", finalStatus: status, matchDate: values.matchDate, indoorEvidence
+    }).map((record) => [record.playerId, record.xpBreakdown.awardedXP])
+  ) : undefined, [allBowlingOvers, indoorEvidence, liveResult, performanceList, sharedPlayerId, status, values.matchDate]);
   const recordedActivityPlayerIds = useMemo(
     () =>
       new Set(
@@ -2581,6 +2600,18 @@ export function MockMatchEntryForm({
     setWicketValidationAttempted(false);
   }
 
+  function getDropChoices(event: Pick<QuickScoringEvent, "strikerId" | "nonStrikerId">) {
+    return quickActiveFieldingPlayers.filter((player) =>
+      player.id !== event.strikerId && player.id !== event.nonStrikerId
+    );
+  }
+
+  function correctLastDeliveryAnnotations(event: QuickScoringEvent) {
+    if (!indoorEvidence || !canUndoQuickScoring || isSavingMatch ||
+      event.id !== quickActiveEvents.at(-1)?.id) return;
+    updateQuickScoring(replaceQuickScoringEvent(quickScoring, quickActiveBattingTeamId, event));
+  }
+
   function updateQuickWicketDraft(draft: typeof quickWicketDraft) {
     if (!draft.open) {
       resetQuickDeliveryEditors();
@@ -2644,7 +2675,7 @@ export function MockMatchEntryForm({
 
     const key = getQuickScoringInningsKey(quickActiveBattingTeamId);
     const events = getQuickScoringEventsForTeam(quickScoring, quickActiveBattingTeamId);
-    const event = createQuickScoringEvent({
+    const delivery = createQuickScoringEvent({
       battingTeamId: quickActiveBattingTeamId,
       strikerId: quickSelection.strikerId,
       nonStrikerId: quickRequiresNonStriker ? quickSelection.nonStrikerId : "",
@@ -2655,6 +2686,21 @@ export function MockMatchEntryForm({
       wicket,
       sequence: nextQuickScoringSequence(events)
     });
+    const boundary = indoorEvidence && confirmQuickBoundary && !wicket && extraType !== "wide"
+      ? batterRuns === 4 ? "four" : batterRuns === 6 ? "six" : undefined
+      : undefined;
+    if (indoorEvidence && quickDropFielderId &&
+      !getDropChoices(delivery).some((player) => player.id === quickDropFielderId)) {
+      setMessage("Select an eligible dropped-catch fielder or clear the selection.");
+      return false;
+    }
+    const event: QuickScoringEvent = {
+      ...delivery,
+      boundary,
+      fieldingEvents: indoorEvidence && quickDropFielderId
+        ? [{ type: "dropped_catch", fielderId: quickDropFielderId }]
+        : undefined
+    };
     const nextEvents = [...events, event];
     let nextQuickScoring = {
       ...quickScoring,
@@ -2700,6 +2746,8 @@ export function MockMatchEntryForm({
     }
 
     updateQuickScoring(nextQuickScoring);
+    setConfirmQuickBoundary(false);
+    setQuickDropFielderId("");
     resetQuickDeliveryEditors();
     setQuickValidationAttempted(false);
     setWicketValidationAttempted(false);
@@ -2758,6 +2806,8 @@ export function MockMatchEntryForm({
         nonStrikerId: "",
         bowlerId: ""
       });
+      setConfirmQuickBoundary(false);
+      setQuickDropFielderId("");
       setQuickValidationAttempted(false);
       setWicketValidationAttempted(false);
       setMessage("Second innings started. Select the next batter and bowler.");
@@ -2783,7 +2833,9 @@ export function MockMatchEntryForm({
         extras: 0,
         extraType: null,
         legalDelivery: true,
-        wicket: null
+        wicket: null,
+        boundary: undefined,
+        fieldingEvents: undefined
       })
     );
     setMessage("Current-over event corrected to dot ball.");
@@ -2932,6 +2984,9 @@ export function MockMatchEntryForm({
     const persistedQuickScoring = {
       ...quickScoringOverride,
       version: 2 as const,
+      indoorScoringVersion: recordValues.venueId === "indoor-dome"
+        ? quickScoringOverride.indoorScoringVersion
+        : undefined,
       battingMode: persistedBattingMode
     };
     const recordVenue = getVenueDefinition(recordValues.venueId);
@@ -2982,7 +3037,7 @@ export function MockMatchEntryForm({
       bowlingOvers: recordBowlingOvers.teamB
     });
 
-    return {
+    const record: MatchRecord = {
       id: overrides.matchId ?? matchId,
       isDemo: isDemoMatch,
       isDemoTestMatch,
@@ -3041,6 +3096,9 @@ export function MockMatchEntryForm({
       appliedFinalisationVersion:
         finalStatus === "finalised" && result.type !== "no_result" ? 1 : undefined
     };
+    return indoorXPEnabled && persistedQuickScoring.indoorScoringVersion
+      ? withAuthoritativeXPBreakdowns(record, true)
+      : record;
   }
 
   async function persistNonFinalisedMatch(
@@ -3389,7 +3447,7 @@ export function MockMatchEntryForm({
           )
         );
       } else {
-        const nextQuickScoring =
+        const nextQuickScoring: typeof quickScoring =
           nextStatus === "in_progress"
             ? {
                 ...quickScoring,
@@ -3397,6 +3455,8 @@ export function MockMatchEntryForm({
                 battingMode: values.battingMode || DEFAULT_BATTING_MODE,
                 inningsPhase: quickScoring.inningsPhase ?? "first_innings",
                 setupLocked: true,
+                indoorScoringVersion: indoorXPEnabled && values.venueId === "indoor-dome"
+                  ? INDOOR_SCORING_VERSION : undefined,
                 setupLockedAt:
                   quickScoring.setupLockedAt ?? new Date().toISOString()
               }
@@ -3909,8 +3969,8 @@ export function MockMatchEntryForm({
             teamBName={values.teamBName}
             teamAInningsScore={teamAInningsScore}
             teamBInningsScore={teamBInningsScore}
-            teamAXP={calculateTeamMatchXP(teamAPerformances, liveResult, bowlingOvers.teamA, values.matchDate)}
-            teamBXP={calculateTeamMatchXP(teamBPerformances, liveResult, bowlingOvers.teamB, values.matchDate)}
+            teamAXP={calculateTeamMatchXP(teamAPerformances, liveResult, bowlingOvers.teamA, values.matchDate, finalisedXPBreakdowns, sharedPlayerId)}
+            teamBXP={calculateTeamMatchXP(teamBPerformances, liveResult, bowlingOvers.teamB, values.matchDate, finalisedXPBreakdowns, sharedPlayerId)}
             canReopen={canSafelyReopenFinalisedMatch}
           />
         ) : (
@@ -4392,6 +4452,14 @@ export function MockMatchEntryForm({
           />
         </div>
 
+          {indoorEvidence && canUndoQuickScoring && quickActiveEvents.at(-1) ? (
+            <DomeLastDeliveryEditor
+              event={quickActiveEvents.at(-1)!}
+              fielders={getDropChoices(quickActiveEvents.at(-1)!)}
+              disabled={isSavingMatch}
+              onChange={correctLastDeliveryAnnotations}
+            />
+          ) : null}
           {isFirstInningsBreak ? (
             <InningsBreakPanel
               firstTeamName={
@@ -4470,6 +4538,25 @@ export function MockMatchEntryForm({
             }
             onCorrectEventToDot={correctQuickScoringEventToDot}
             onSubmitWicket={submitQuickWicket}
+            deliveryAnnotations={indoorEvidence ? (
+              <div className="quick-player-selectors">
+                <label>
+                  Confirmed drop on next ball
+                  <select value={quickDropFielderId} disabled={!quickScoringCanBeEdited}
+                    onChange={(event) => setQuickDropFielderId(event.target.value)}>
+                    <option value="">No confirmed drop</option>
+                    {getDropChoices(quickSelection).map((player) => (
+                      <option key={player.id} value={player.id}>{player.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={confirmQuickBoundary} disabled={!quickScoringCanBeEdited}
+                    onChange={(event) => setConfirmQuickBoundary(event.target.checked)} />
+                  Confirm 4 / 6 as a boundary
+                </label>
+              </div>
+            ) : null}
           />
           )}
 
@@ -4641,6 +4728,7 @@ export function MockMatchEntryForm({
                 isLocked={isLocked}
                 isFinalised={isFinalised}
                 finalisedXPBreakdowns={finalisedXPBreakdowns}
+                indoorXPPreview={indoorXPPreview}
                 onDidBatChange={handleDidBatChange}
                 onMoveBattingPosition={moveBattingPosition}
                 onUpdatePerformance={updatePerformance}
@@ -4662,6 +4750,7 @@ export function MockMatchEntryForm({
             isLocked={isLocked}
             isFinalised={isFinalised}
             finalisedXPBreakdowns={finalisedXPBreakdowns}
+            indoorXPPreview={indoorXPPreview}
             onDidBatChange={handleDidBatChange}
             onMoveBattingPosition={moveBattingPosition}
             onUpdatePerformance={updatePerformance}
@@ -4689,6 +4778,7 @@ export function MockMatchEntryForm({
                 isLocked={isLocked}
                 isFinalised={isFinalised}
                 finalisedXPBreakdowns={finalisedXPBreakdowns}
+                indoorXPPreview={indoorXPPreview}
                 onDidBatChange={handleDidBatChange}
                 onMoveBattingPosition={moveBattingPosition}
                 onUpdatePerformance={updatePerformance}
@@ -4710,6 +4800,7 @@ export function MockMatchEntryForm({
             isLocked={isLocked}
             isFinalised={isFinalised}
             finalisedXPBreakdowns={finalisedXPBreakdowns}
+            indoorXPPreview={indoorXPPreview}
             onDidBatChange={handleDidBatChange}
             onMoveBattingPosition={moveBattingPosition}
             onUpdatePerformance={updatePerformance}
@@ -5071,7 +5162,8 @@ function aggregateFinalisedPlayerRecords({
   sharedPlayerId,
   appliedAt,
   finalStatus,
-  matchDate
+  matchDate,
+  indoorEvidence
 }: {
   performances: PlayerMatchPerformance[];
   allBowlingOvers: BowlingOver[];
@@ -5080,6 +5172,7 @@ function aggregateFinalisedPlayerRecords({
   appliedAt: string;
   finalStatus: MatchStatus;
   matchDate: string;
+  indoorEvidence?: XPMatchContext["indoorEvidence"];
 }): FinalisedPlayerMatchRecord[] {
   const groupedByPlayerId = new Map<string, PlayerMatchPerformance[]>();
 
@@ -5138,12 +5231,14 @@ function aggregateFinalisedPlayerRecords({
         ? calculateSharedPlayerMatchXP(playerPerformances, {
             result,
             overs: playerOvers,
-            matchDate
+            matchDate,
+            indoorEvidence
           })
         : calculatePlayerMatchXP(aggregatePerformance, {
             result,
             overs: playerOvers,
-            matchDate
+            matchDate,
+            indoorEvidence
           }),
       progressionAppliedAt:
         finalStatus === "finalised" && result.type !== "no_result"
@@ -5157,8 +5252,17 @@ function calculateTeamMatchXP(
   performances: PlayerMatchPerformance[],
   result: MatchResult,
   bowlingOvers: BowlingOver[],
-  matchDate: string
+  matchDate: string,
+  storedBreakdowns: Record<string, PlayerMatchXPBreakdown>,
+  sharedPlayerId: string | null
 ) {
+  if (Object.values(storedBreakdowns).some((xp) => xp.xpPolicy === "indoor-dome")) {
+    return performances.reduce((total, performance) => {
+      // The shared award belongs to the match once, not once per team.
+      if (performance.playerId === sharedPlayerId && performance.teamId === "teamB") return total;
+      return total + (storedBreakdowns[getPerformanceRecordKey(performance)]?.awardedXP ?? 0);
+    }, 0);
+  }
   return performances.reduce((total, performance) => {
     const playerOvers = bowlingOvers.filter(
       (over) => over.bowlerId === performance.playerId
@@ -5481,6 +5585,44 @@ function InningsBreakPanel({
   );
 }
 
+function DomeLastDeliveryEditor({
+  event, fielders, disabled, onChange
+}: {
+  event: QuickScoringEvent;
+  fielders: Player[];
+  disabled: boolean;
+  onChange: (event: QuickScoringEvent) => void;
+}) {
+  const possibleBoundary = !event.wicket && event.extraType !== "wide"
+    ? event.batterRuns === 4 ? "four" : event.batterRuns === 6 ? "six" : undefined
+    : undefined;
+  return (
+    <details className="rounded-lg border border-white/15 bg-black/25 p-3">
+      <summary className="cursor-pointer font-bold text-stone-100">Last ball: boundary / dropped catch</summary>
+      <div className="quick-player-selectors mt-3">
+        <label>
+          Confirmed dropped catch
+          <select value={event.fieldingEvents?.[0]?.fielderId ?? ""} disabled={disabled}
+            onChange={(change) => {
+              const fielderId = change.target.value;
+              onChange({ ...event, fieldingEvents: fielderId ? [{ type: "dropped_catch", fielderId }] : undefined });
+            }}>
+            <option value="">No confirmed drop</option>
+            {fielders.map((player) => <option key={player.id} value={player.id}>{player.name}</option>)}
+          </select>
+        </label>
+        {possibleBoundary ? (
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={Boolean(event.boundary)} disabled={disabled}
+              onChange={(change) => onChange({ ...event, boundary: change.target.checked ? possibleBoundary : undefined })} />
+            Confirm genuine boundary
+          </label>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
 function QuickScoringPanel({
   battingTeamName,
   bowlingTeamName,
@@ -5512,7 +5654,8 @@ function QuickScoringPanel({
   onUndo,
   onSwapStrikers,
   onCorrectEventToDot,
-  onSubmitWicket
+  onSubmitWicket,
+  deliveryAnnotations
 }: {
   battingTeamName: string;
   bowlingTeamName: string;
@@ -5567,6 +5710,7 @@ function QuickScoringPanel({
   onSwapStrikers: () => void;
   onCorrectEventToDot: (eventId: string) => void;
   onSubmitWicket: () => void;
+  deliveryAnnotations?: ReactNode;
 }) {
   const availableNewBatters = battingPlayers.filter(
     (player) => player.id !== selection.strikerId &&
@@ -5790,6 +5934,7 @@ function QuickScoringPanel({
         </label>
       </div>
 
+      {deliveryAnnotations}
       <div className="quick-scoring-buttons" aria-label="Quick run buttons">
         {[0, 1, 2, 3, 4, 6].map((runs) => (
           <button
@@ -6602,6 +6747,7 @@ function TeamPlayerRecordsSection({
   isLocked,
   isFinalised,
   finalisedXPBreakdowns,
+  indoorXPPreview,
   onDidBatChange,
   onMoveBattingPosition,
   onUpdatePerformance
@@ -6620,6 +6766,7 @@ function TeamPlayerRecordsSection({
   isLocked: boolean;
   isFinalised: boolean;
   finalisedXPBreakdowns: Record<string, PlayerMatchXPBreakdown>;
+  indoorXPPreview?: Record<string, number>;
   onDidBatChange: (
     playerId: string,
     representingTeamId: TeamId,
@@ -6731,7 +6878,7 @@ function TeamPlayerRecordsSection({
           const playerMatchXP =
             isFinalised && finalisedXPBreakdowns[getPerformanceRecordKey(performance)]
               ? finalisedXPBreakdowns[getPerformanceRecordKey(performance)].awardedXP
-              : calculatedPlayerMatchXP;
+              : indoorXPPreview?.[performance.playerId] ?? calculatedPlayerMatchXP;
           const isSharedContext =
             performances.filter((record) => record.playerId === performance.playerId)
               .length > 1;

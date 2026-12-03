@@ -2,6 +2,7 @@ import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { isAdminWithClient } from "@/lib/admin/auth";
 import {
+  applyApkReviewAnnotationForm,
   applyApkReviewEventForm,
   assembleApkReviewWorkingCopy,
   deleteApkReviewEvent,
@@ -11,6 +12,8 @@ import {
   updateApkReviewEvent,
   updateApkReviewOverBowler
 } from "@/lib/app-sync/review-working-copy";
+import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
+import { isIndoorScoringContract } from "@/lib/indoor-xp";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   SupabaseApkImportError,
@@ -117,7 +120,7 @@ export async function POST(
 
     if (action === "reset_to_raw") {
       payload = importRecord.rawPayload;
-    } else if (action === "update_event") {
+    } else if (action === "update_event" || action === "update_annotations") {
       const currentEvent = findEvent(payload, inningsKey, eventId);
 
       if (!currentEvent) {
@@ -128,12 +131,15 @@ export async function POST(
         payload,
         inningsKey,
         currentEvent.id,
-        applyApkReviewEventForm(
+        action === "update_annotations"
+          ? applyApkReviewAnnotationForm(payload, inningsKey, currentEvent, formData)
+          : applyApkReviewEventForm(
           {
             ...currentEvent,
             bowlerId: String(formData.get("bowlerId") ?? currentEvent.bowlerId)
           },
-          formData
+          formData,
+          isIndoorScoringContract(payload.venueId, payload.indoorScoringVersion)
         )
       );
     } else if (action === "delete_event") {
@@ -155,7 +161,8 @@ export async function POST(
 
     const assembly = assembleApkReviewWorkingCopy({
       importRecord,
-      payload
+      payload,
+      indoorEnabled: isIndoorXPEnabled()
     });
 
     await repository.saveReviewPayload({

@@ -200,6 +200,7 @@ export function getRecordedActivityPlayerIds({
     if (event.nonStrikerId) activityIds.add(event.nonStrikerId);
     activityIds.add(event.bowlerId);
 
+    for (const annotation of event.fieldingEvents ?? []) activityIds.add(annotation.fielderId);
     if (event.wicket) {
       activityIds.add(event.wicket.dismissedPlayerId);
       if (event.wicket.fielderId) activityIds.add(event.wicket.fielderId);

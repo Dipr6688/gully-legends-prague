@@ -4,7 +4,9 @@ import {
   calculatePrePomSharedPerformanceScore,
   calculatePlayerMatchXP,
   calculateSharedPlayerMatchXP,
+  clampAwardedMatchXP,
   getLevelFromXP,
+  XP_V2_RULES,
   type XPMatchContext,
   type XPRuleVersion
 } from "./progression";
@@ -63,7 +65,8 @@ export function getPlayerOfMatchRecommendation({
   sharedPlayerId,
   everSharedPlayerIds,
   matchDate,
-  xpRuleVersion
+  xpRuleVersion,
+  indoorEvidence
 }: {
   performances: PlayerMatchPerformance[];
   allBowlingOvers: BowlingOver[];
@@ -72,6 +75,7 @@ export function getPlayerOfMatchRecommendation({
   everSharedPlayerIds?: string[];
   matchDate?: string;
   xpRuleVersion?: XPRuleVersion;
+  indoorEvidence?: XPMatchContext["indoorEvidence"];
 }): PlayerOfMatchRecommendation {
   const sharedPlayerIds = new Set([
     ...(everSharedPlayerIds ?? []),
@@ -102,7 +106,8 @@ export function getPlayerOfMatchRecommendation({
         result,
         overs: playerOvers,
         matchDate,
-        xpRuleVersion
+        xpRuleVersion,
+        indoorEvidence
       };
       const xpBreakdown = isSharedPlayer
         ? calculatePrePomSharedPlayerMatchXP(playerPerformances, context)
@@ -149,6 +154,12 @@ function setPlayerOfMatchFlag<T extends PlayerMatchPerformance>(
   };
 }
 
+function withCorrectedIndoorPom(breakdown: PlayerMatchXPBreakdown, selected: boolean) {
+  const playerOfMatchXP = selected ? XP_V2_RULES.playerOfMatch : 0;
+  const rawTotalXP = breakdown.rawTotalXP - breakdown.playerOfMatchXP + playerOfMatchXP;
+  return { ...breakdown, playerOfMatchXP, rawTotalXP, awardedXP: clampAwardedMatchXP(rawTotalXP, "v2") };
+}
+
 function recalculateFinalisedTeamRecords(
   records: FinalisedPlayerMatchRecord[],
   allBowlingOvers: BowlingOver[],
@@ -164,7 +175,9 @@ function recalculateFinalisedTeamRecords(
 
     return {
       ...nextRecord,
-      xpBreakdown: calculatePlayerMatchXP(nextRecord, {
+      xpBreakdown: record.xpBreakdown?.xpPolicy === "indoor-dome"
+        ? withCorrectedIndoorPom(record.xpBreakdown, nextRecord.playerOfMatch)
+        : calculatePlayerMatchXP(nextRecord, {
         result,
         overs: playerOvers,
         matchDate
@@ -180,7 +193,8 @@ function aggregateFinalisedRecordsByPlayer({
   sharedPlayerId,
   everSharedPlayerIds,
   playerOfMatchId,
-  matchDate
+  matchDate,
+  storedRecords
 }: {
   records: FinalisedPlayerMatchRecord[];
   allBowlingOvers: BowlingOver[];
@@ -189,6 +203,7 @@ function aggregateFinalisedRecordsByPlayer({
   everSharedPlayerIds?: string[];
   playerOfMatchId: string | null;
   matchDate: string;
+  storedRecords: FinalisedPlayerMatchRecord[];
 }): FinalisedPlayerMatchRecord[] {
   const sharedPlayerIds = new Set([
     ...(everSharedPlayerIds ?? []),
@@ -227,10 +242,13 @@ function aggregateFinalisedRecordsByPlayer({
     };
     const playerOvers = allBowlingOvers.filter((over) => over.bowlerId === playerId);
     const isSharedPlayer = sharedPlayerIds.has(playerId);
+    const stored = storedRecords.find((record) => record.playerId === playerId)?.xpBreakdown;
 
     return {
       ...aggregateRecord,
-      xpBreakdown: isSharedPlayer
+      xpBreakdown: stored?.xpPolicy === "indoor-dome"
+        ? withCorrectedIndoorPom(stored, aggregateRecord.playerOfMatch)
+        : isSharedPlayer
         ? calculateSharedPlayerMatchXP(playerRecords, {
             result,
             overs: playerOvers,
@@ -311,7 +329,8 @@ export function applyPlayerOfMatchCorrectionToFinalisedMatch({
     sharedPlayerId: match.sharedPlayerId ?? null,
     everSharedPlayerIds: match.everSharedPlayerIds,
     playerOfMatchId: nextPlayerOfMatchId,
-    matchDate: match.matchDate
+    matchDate: match.matchDate,
+    storedRecords: match.finalisedPlayerRecords ?? []
   });
   const nextApplications = { ...currentState.appliedProgressions };
   const nextCareers = { ...currentState.playerCareers };

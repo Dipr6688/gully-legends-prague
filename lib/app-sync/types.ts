@@ -23,6 +23,7 @@ export type AppSyncMatchPayload = {
   matchName: string;
   venue?: string;
   venueId?: string;
+  indoorScoringVersion?: 1;
   scheduledOversPerInnings: number;
   battingMode: BattingMode;
   battingFirstTeamId: TeamId;

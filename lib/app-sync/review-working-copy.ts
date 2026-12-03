@@ -9,6 +9,9 @@ import {
   resolveRosterTransitions
 } from "./roster-transitions";
 import { activePlayers } from "../data/players";
+import { getEligibleFieldingPlayerIds } from "../match-records";
+import { getDeliveryAnnotationError } from "../delivery-annotations";
+import { isIndoorScoringContract } from "../indoor-xp";
 import type {
   QuickScoringDismissalType,
   QuickScoringEvent
@@ -49,20 +52,23 @@ export function assembleApkReviewWorkingCopy({
   payload = getApkReviewPayload(importRecord),
   matchDate = importRecord.matchDate,
   playerOfMatchId = null,
-  matchId
+  matchId,
+  indoorEnabled = false
 }: {
   importRecord: ApkMatchImport;
   payload?: AppSyncMatchPayload;
   matchDate?: string | null;
   playerOfMatchId?: string | null;
   matchId?: string;
+  indoorEnabled?: boolean;
 }): AppSyncAssemblyResult {
   return assemblePendingImportMatch({
     payload,
     matchId,
     matchDate: matchDate ?? undefined,
     matchNumber: null,
-    playerOfMatchId
+    playerOfMatchId,
+    indoorEnabled
   });
 }
 
@@ -101,6 +107,49 @@ export function formatApkReviewEventLabel(event: QuickScoringEvent): string {
     return event.batterRuns > 0 ? `NB+${event.batterRuns}` : "NB";
   }
   return String(event.batterRuns);
+}
+
+export function getApkEventFielders(
+  payload: AppSyncMatchPayload,
+  inningsKey: ApkReviewEventRow["inningsKey"],
+  event: QuickScoringEvent,
+  roster = resolveRosterTransitions(payload, new Set(activePlayers.map((player) => player.id)))
+): string[] {
+  const index = [...payload[inningsKey]].sort((a, b) => a.sequence - b.sequence)
+    .findIndex((candidate) => candidate.id === event.id);
+  if (index < 0 || roster.errors.length > 0) return [];
+  const snapshot = roster.getSnapshot(inningsIndexForTeam(payload, event.battingTeamId), index);
+  return getEligibleFieldingPlayerIds({
+    bowlingPlayerIds: roster.getTeamPlayerIds(snapshot, event.bowlingTeamId),
+    fieldingHelperIds: snapshot.fieldingHelperIds
+  }).filter((id) => id !== event.strikerId && id !== event.nonStrikerId);
+}
+
+export function applyApkReviewAnnotationForm(
+  payload: AppSyncMatchPayload,
+  inningsKey: ApkReviewEventRow["inningsKey"],
+  event: QuickScoringEvent,
+  form: FormData
+): QuickScoringEvent {
+  if (!isIndoorScoringContract(payload.venueId, payload.indoorScoringVersion)) {
+    throw new Error("Delivery annotations require the explicit Dome scoring contract.");
+  }
+  const boundary = form.get("boundary");
+  if (boundary !== null && boundary !== "" && boundary !== "four" && boundary !== "six") {
+    throw new Error("Unsupported boundary annotation.");
+  }
+  const fielderId = String(form.get("droppedCatchFielderId") ?? "");
+  if (fielderId && !getApkEventFielders(payload, inningsKey, event).includes(fielderId)) {
+    throw new Error("The dropped-catch fielder was not eligible on this ball.");
+  }
+  const next: QuickScoringEvent = {
+    ...event,
+    boundary: boundary || undefined,
+    fieldingEvents: fielderId ? [{ type: "dropped_catch", fielderId }] : undefined
+  };
+  const error = getDeliveryAnnotationError(next);
+  if (error) throw new Error(error);
+  return next;
 }
 
 export function updateApkReviewEvent(
@@ -179,6 +228,8 @@ export function insertApkReviewEventAfter(
         extras: 0,
         legalDelivery: true,
         wicket: null,
+        boundary: undefined,
+        fieldingEvents: undefined,
         timestamp: new Date().toISOString()
       }
     : {
@@ -244,7 +295,8 @@ export function updateApkReviewOverBowler(
 
 export function applyApkReviewEventForm(
   event: QuickScoringEvent,
-  form: FormData
+  form: FormData,
+  indoorContract = false
 ): QuickScoringEvent {
   const eventType = String(form.get("eventType") ?? "runs");
   const batterRuns = sanitizeEventRuns(form.get("batterRuns"));
@@ -258,6 +310,7 @@ export function applyApkReviewEventForm(
     return {
       ...event,
       batterRuns: 0,
+      boundary: undefined,
       extraType: "wide",
       extras: 1,
       legalDelivery: false,
@@ -269,6 +322,7 @@ export function applyApkReviewEventForm(
     return {
       ...event,
       batterRuns: noBallRuns,
+      boundary: noBallRuns === event.batterRuns ? event.boundary : undefined,
       extraType: "no_ball",
       extras: 1,
       legalDelivery: false,
@@ -287,10 +341,11 @@ export function applyApkReviewEventForm(
 
     return {
       ...event,
-      batterRuns: 0,
-      extraType: null,
-      extras: 0,
-      legalDelivery: true,
+      batterRuns: indoorContract && type === "run_out" ? batterRuns : 0,
+      boundary: undefined,
+      extraType: indoorContract && type === "run_out" ? event.extraType : null,
+      extras: indoorContract && type === "run_out" ? event.extras : 0,
+      legalDelivery: indoorContract && type === "run_out" ? event.legalDelivery : true,
       wicket: {
         type,
         dismissedPlayerId,
@@ -300,7 +355,7 @@ export function applyApkReviewEventForm(
             : null,
         assistingFielderId: null,
         newBatterId,
-        completedRuns: 0,
+        completedRuns: indoorContract && type === "run_out" ? batterRuns : 0,
         nextStrikerId: event.wicket?.nextStrikerId ?? null,
         nextNonStrikerId: event.wicket?.nextNonStrikerId ?? null
       }
@@ -310,6 +365,7 @@ export function applyApkReviewEventForm(
   return {
     ...event,
     batterRuns,
+    boundary: batterRuns === event.batterRuns ? event.boundary : undefined,
     extraType: null,
     extras: 0,
     legalDelivery: true,

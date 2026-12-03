@@ -163,7 +163,8 @@ test("legacy APK payloads remain accepted and always fall back to Open Field", (
   );
 });
 
-test("venue feature does not enter scoring or XP engines", () => {
+test("venue does not switch the cricket scoring engine or read the global setting during XP calculation", () => {
   assert.doesNotMatch(source("lib/quick-scoring.ts"), /venueId|indoor-dome|open-field/);
-  assert.doesNotMatch(source("lib/progression.ts"), /venueId|indoor-dome|open-field/);
+  assert.doesNotMatch(source("lib/progression.ts"), /currentVenueId|loadPublicCurrentVenueId/);
+  assert.doesNotMatch(source("lib/indoor-xp.ts"), /currentVenueId|loadPublicCurrentVenueId/);
 });

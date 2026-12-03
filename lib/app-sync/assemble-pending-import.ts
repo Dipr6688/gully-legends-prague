@@ -19,8 +19,11 @@ import {
 import { getPlayerOfMatchRecommendation } from "../player-of-match";
 import {
   calculatePlayerMatchXP,
-  calculateSharedPlayerMatchXP
+  calculateSharedPlayerMatchXP,
+  type XPMatchContext
 } from "../progression";
+import { getIndoorXPEvidence, isIndoorScoringContract } from "../indoor-xp";
+import { getDeliveryAnnotationError, hasDeliveryAnnotations } from "../delivery-annotations";
 import { deriveQuickScoringInnings } from "../quick-scoring";
 import {
   inningsIndexForTeam,
@@ -124,8 +127,42 @@ function isQuickScoringEvent(value: unknown): value is QuickScoringEvent {
     typeof value.extras === "number" &&
     typeof value.legalDelivery === "boolean" &&
     typeof value.timestamp === "string" &&
-    wicketIsValid
+    wicketIsValid &&
+    getDeliveryAnnotationError(value as QuickScoringEvent) === null
   );
+}
+
+function validateIndoorInningsEvents(events: QuickScoringEvent[], teamId: TeamId): string[] {
+  const errors: string[] = [];
+  const ids = new Set<string>();
+  const sequences = new Set<number>();
+  let legalBalls = 0;
+  let bowlerId = "";
+  for (const event of [...events].sort((a, b) => a.sequence - b.sequence)) {
+    if (!isQuickScoringEvent(event) ||
+      event.battingTeamId !== teamId || event.bowlingTeamId !== getChasingTeamId(teamId) ||
+      !event.id || ids.has(event.id) || !Number.isSafeInteger(event.sequence) ||
+      event.sequence < 1 || sequences.has(event.sequence) ||
+      !Number.isFinite(Date.parse(event.timestamp)) ||
+      !Number.isSafeInteger(event.batterRuns) || event.batterRuns < 0 ||
+      !Number.isSafeInteger(event.extras) || event.extras < 0 ||
+      event.legalDelivery !== (event.extraType === null) ||
+      (event.extraType ? event.extras < 1 : event.extras !== 0) ||
+      (event.extraType === "wide" && event.batterRuns !== 0) ||
+      (event.wicket?.type === "run_out" && event.wicket.completedRuns !== event.batterRuns)
+    ) {
+      errors.push(`Invalid Dome delivery in ${teamId}, event ${event.sequence}.`);
+      continue;
+    }
+    ids.add(event.id);
+    sequences.add(event.sequence);
+    if (bowlerId && bowlerId !== event.bowlerId) {
+      errors.push(`Over ${Math.floor(legalBalls / 6) + 1} cannot change bowler mid-over.`);
+    }
+    bowlerId = event.bowlerId;
+    if (event.legalDelivery && ++legalBalls % 6 === 0) bowlerId = "";
+  }
+  return errors;
 }
 
 export function isAppSyncMatchPayload(value: unknown): value is AppSyncMatchPayload {
@@ -147,6 +184,8 @@ export function isAppSyncMatchPayload(value: unknown): value is AppSyncMatchPayl
       typeof value.completedAt === "string") &&
     typeof value.matchName === "string" &&
     (value.venueId === undefined || isVenueId(value.venueId)) &&
+    (value.indoorScoringVersion === undefined ||
+      isIndoorScoringContract(value.venueId, value.indoorScoringVersion)) &&
     typeof value.scheduledOversPerInnings === "number" &&
     isBattingMode(value.battingMode) &&
     isTeamId(value.battingFirstTeamId) &&
@@ -270,7 +309,8 @@ function aggregateFinalisedPlayerRecords({
   appliedAt,
   finalStatus,
   playerOfMatchId,
-  matchDate
+  matchDate,
+  indoorEvidence
 }: {
   performances: PlayerMatchPerformance[];
   allBowlingOvers: BowlingOver[];
@@ -281,6 +321,7 @@ function aggregateFinalisedPlayerRecords({
   finalStatus: MatchStatus;
   playerOfMatchId: string | null;
   matchDate: string;
+  indoorEvidence?: XPMatchContext["indoorEvidence"];
 }): FinalisedPlayerMatchRecord[] {
   const groupedByPlayerId = new Map<string, PlayerMatchPerformance[]>();
   const everShared = new Set(everSharedPlayerIds);
@@ -343,12 +384,14 @@ function aggregateFinalisedPlayerRecords({
         ? calculateSharedPlayerMatchXP(playerPerformances, {
             result,
             overs: playerOvers,
-            matchDate
+            matchDate,
+            indoorEvidence
           })
         : calculatePlayerMatchXP(aggregatePerformance, {
             result,
             overs: playerOvers,
-            matchDate
+            matchDate,
+            indoorEvidence
           }),
       progressionAppliedAt:
         finalStatus === "finalised" && result.type !== "no_result"
@@ -368,7 +411,8 @@ export function assemblePendingImportMatch({
   matchDate,
   matchNumber = null,
   playerOfMatchId = null,
-  appliedAt = new Date().toISOString()
+  appliedAt = new Date().toISOString(),
+  indoorEnabled = false
 }: {
   payload: AppSyncMatchPayload;
   matchId?: string;
@@ -376,10 +420,20 @@ export function assemblePendingImportMatch({
   matchNumber?: number | null;
   playerOfMatchId?: string | null;
   appliedAt?: string;
+  indoorEnabled?: boolean;
 }): AppSyncAssemblyResult {
   const errors: string[] = [];
   const venueId = resolveVenueId(payload.venueId);
   const venue = getVenueDefinition(venueId);
+  const indoorContract = isIndoorScoringContract(payload.venueId, payload.indoorScoringVersion);
+  if (!indoorContract && (payload.indoorScoringVersion !== undefined ||
+    [...payload.inningsAEvents, ...payload.inningsBEvents].some(hasDeliveryAnnotations))) {
+    errors.push("Delivery annotations require the explicit Dome scoring contract.");
+  }
+  if (indoorContract) {
+    errors.push(...validateIndoorInningsEvents(payload.inningsAEvents, "teamA"));
+    errors.push(...validateIndoorInningsEvents(payload.inningsBEvents, "teamB"));
+  }
   let derivedMatchDate: string | null =
     matchDate ?? payload.matchDate ?? null;
 
@@ -730,12 +784,16 @@ export function assemblePendingImportMatch({
 
   const quickScoring = {
     version: 2 as const,
+    ...(indoorContract ? { indoorScoringVersion: 1 as const } : {}),
     setupLocked: true,
     battingMode,
     inningsPhase: "second_innings" as const,
     inningsAEvents: payload.inningsAEvents,
     inningsBEvents: payload.inningsBEvents
   };
+  const indoorEvidence = errors.length === 0
+    ? getIndoorXPEvidence({ venueId, quickScoring }, indoorEnabled)
+    : undefined;
   const teams = validation.teams ?? {
     teamA: buildTeamMatchData({
       teamId: "teamA",
@@ -818,7 +876,8 @@ export function assemblePendingImportMatch({
     appliedAt,
     finalStatus: "finalised",
     playerOfMatchId,
-    matchDate: derivedMatchDate ?? ""
+    matchDate: derivedMatchDate ?? "",
+    indoorEvidence
   });
   const derivedMatch: MatchRecord = {
     id: matchId ?? `apk-pending-${payload.offlineMatchId}`,
@@ -856,7 +915,8 @@ export function assemblePendingImportMatch({
     result: validation.result,
     sharedPlayerId,
     everSharedPlayerIds: rosterResolution.everSharedPlayerIds,
-    matchDate: derivedMatchDate ?? ""
+    matchDate: derivedMatchDate ?? "",
+    indoorEvidence
   });
   const validationResult = {
     ok: errors.length === 0,

@@ -2949,7 +2949,7 @@ test("Draft saving does not trigger finalisation side effects", () => {
 test("Demo Test Match completion is a dry-run validation action", () => {
   const form = readFileSync("components/matches/MockMatchEntryForm.tsx", "utf8");
   const finaliseStart = form.indexOf('if (nextStatus === "finalised") {');
-  const finaliseEnd = form.indexOf("const nextQuickScoring =", finaliseStart);
+  const finaliseEnd = form.indexOf("const nextQuickScoring", finaliseStart);
   const finaliseBranch =
     finaliseStart >= 0 && finaliseEnd > finaliseStart
       ? form.slice(finaliseStart, finaliseEnd)

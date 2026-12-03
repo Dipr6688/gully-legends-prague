@@ -380,20 +380,32 @@ export class SupabaseApkImportRepository {
 
   async finalizeImportAtomically({
     importId,
-    finalisationPlan
+    finalisationPlan,
+    indoorReview
   }: {
     importId: string;
     finalisationPlan: FinalisationPlan;
+    indoorReview?: { syncVersion: number; reviewVersion: number };
   }): Promise<ApkImportFinalisationResult> {
-    const { data, error } = (await this.client.rpc("finalize_apk_import_atomic", {
+    const args = {
       apk_import_id: importId,
       finalisation_plan: finalisationPlan
-    })) as unknown as {
+    };
+    const { data, error } = (await (indoorReview
+      ? this.client.rpc("finalize_indoor_apk_import_atomic", {
+          ...args,
+          expected_sync_version: indoorReview.syncVersion,
+          expected_review_version: indoorReview.reviewVersion
+        })
+      : this.client.rpc("finalize_apk_import_atomic", args))) as unknown as {
       data: unknown;
       error: SupabaseErrorLike | null;
     };
 
     if (error) {
+      if (error.message.includes("stale_indoor_apk_review")) {
+        throw new SupabaseApkImportError("The APK import changed. Reload and review it before finalising.", "conflict");
+      }
       const code = error.message.includes("same_day_pending")
         ? "same_day_pending"
         : error.message.includes("demo")

@@ -78,19 +78,25 @@ export function buildFinalisationPlan({
   expectedMatchUpdatedAt,
   careerRows,
   existingApplications,
-  appliedAt = new Date().toISOString()
+  appliedAt = new Date().toISOString(),
+  indoorEnabled = false,
+  preserveAppliedIndoor = false
 }: {
   finalMatch: MatchRecord;
   expectedMatchUpdatedAt?: string | null;
   careerRows: SupabaseCareerStatsRow[];
   existingApplications: SupabaseMatchStatApplicationRow[];
   appliedAt?: string;
+  indoorEnabled?: boolean;
+  preserveAppliedIndoor?: boolean;
 }): FinalisationPlan {
   if (finalMatch.status !== "finalised") {
     throw new Error("Finalisation plan requires a finalised MatchRecord.");
   }
 
-  const authoritativeFinalMatch = withAuthoritativeXPBreakdowns(finalMatch);
+  const authoritativeFinalMatch = preserveAppliedIndoor
+    ? finalMatch
+    : withAuthoritativeXPBreakdowns(finalMatch, indoorEnabled);
   const playerIds = getPlayedPlayerIds(authoritativeFinalMatch);
   const careerRowsByPlayerId = new Map(careerRows.map((row) => [row.player_id, row]));
   const missingPlayerId = playerIds.find((playerId) => !careerRowsByPlayerId.has(playerId));

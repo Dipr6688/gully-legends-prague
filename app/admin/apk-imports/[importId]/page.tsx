@@ -13,12 +13,16 @@ import {
   type ScorecardInnings
 } from "@/lib/match-scorecard";
 import {
+  assembleApkReviewWorkingCopy,
+  getApkEventFielders,
   getApkReviewDerivedMatch,
   getApkReviewPayload,
   getApkReviewValidationResult,
   groupApkReviewEventsByOver,
   isApkReviewWorkingCopyStale
 } from "@/lib/app-sync/review-working-copy";
+import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
+import { isIndoorScoringContract } from "@/lib/indoor-xp";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { SupabaseApkImportRepository } from "@/lib/supabase/apk-import-repository";
 import type { ApkMatchImport, AppSyncMatchPayload } from "@/lib/app-sync/types";
@@ -143,6 +147,10 @@ function EventEditor({
       : event.extraType === "no_ball"
         ? "no_ball"
         : "runs";
+  const indoorContract = isIndoorScoringContract(payload.venueId, payload.indoorScoringVersion);
+  const boundary = !event.wicket && event.extraType !== "wide"
+    ? event.batterRuns === 4 ? "four" : event.batterRuns === 6 ? "six" : null
+    : null;
 
   return (
     <form
@@ -265,6 +273,31 @@ function EventEditor({
           </label>
         </div>
       </details>
+      {indoorContract ? (
+        <details className="rounded-lg border border-white/10 bg-pitch-950/60 p-2 text-xs text-stone-300 lg:col-span-full">
+          <summary className="cursor-pointer font-black uppercase text-neon-cyan">Boundary / Dropped Catch</summary>
+          <div className="mt-2 grid gap-2 sm:grid-cols-3">
+            <label className="grid gap-1">
+              Confirmed Boundary
+              <select name="boundary" defaultValue={event.boundary ?? ""} disabled={!canEdit}
+                className="rounded-lg border border-white/15 bg-black/60 px-2 py-2 text-white">
+                <option value="">No confirmed boundary</option>
+                {boundary ? <option value={boundary}>Genuine {boundary}</option> : null}
+              </select>
+            </label>
+            <label className="grid gap-1">
+              Confirmed Dropped Catch
+              <select name="droppedCatchFielderId" defaultValue={event.fieldingEvents?.[0]?.fielderId ?? ""}
+                disabled={!canEdit} className="rounded-lg border border-white/15 bg-black/60 px-2 py-2 text-white">
+                {playerOptions(getApkEventFielders(payload, inningsKey, event), event.fieldingEvents?.[0]?.fielderId)}
+              </select>
+            </label>
+            <Button type="submit" name="action" value="update_annotations" variant="secondary" disabled={!canEdit}>
+              SAVE ANNOTATIONS
+            </Button>
+          </div>
+        </details>
+      ) : null}
       <div className="flex flex-wrap items-end gap-2">
         <Button type="submit" name="action" value="update_event" disabled={!canEdit}>SAVE</Button>
         <Button
@@ -484,10 +517,15 @@ export default async function ApkImportReviewPage({
 
   if (!importRecord) notFound();
 
-  const match = getApkReviewDerivedMatch(importRecord);
   const payload = getApkReviewPayload(importRecord);
-  const validationErrors = getValidationErrors(importRecord);
-  const recommendedPomId = getRecommendation(importRecord);
+  const indoorContract = isIndoorScoringContract(payload.venueId, payload.indoorScoringVersion);
+  const indoorEnabled = isIndoorXPEnabled();
+  const preview = indoorContract && importRecord.reviewStatus === "pending_review"
+    ? assembleApkReviewWorkingCopy({ importRecord, indoorEnabled })
+    : null;
+  const match = preview ? preview.derivedMatch : getApkReviewDerivedMatch(importRecord);
+  const validationErrors = preview ? (preview.ok ? [] : preview.errors) : getValidationErrors(importRecord);
+  const recommendedPomId = preview?.ok ? preview.pomRecommendation.recommendedPlayerId : getRecommendation(importRecord);
   const apkPomRecommendation = getApkPomRecommendation(importRecord, payload);
   const reviewIsStale = isApkReviewWorkingCopyStale(importRecord);
   const canEditReviewData =
@@ -496,6 +534,7 @@ export default async function ApkImportReviewPage({
     importRecord.reviewStatus === "pending_review" &&
     !reviewIsStale &&
     !importRecord.isDemo &&
+    (!indoorContract || indoorEnabled) &&
     validationErrors.length === 0;
   const isReadOnly =
     importRecord.reviewStatus === "rejected" ||
@@ -537,6 +576,11 @@ export default async function ApkImportReviewPage({
           </div>
         ) : null}
 
+        {indoorContract && !indoorEnabled && importRecord.reviewStatus === "pending_review" ? (
+          <p className="mt-5 rounded-lg border border-neon-yellow/40 bg-black/45 p-3 text-sm text-neon-yellow">
+            Dome XP is not active. This import cannot be finalised until it is enabled.
+          </p>
+        ) : null}
         {query.error ? (
           <div className="mt-5 rounded-[8px] border border-red-400/40 bg-red-950/40 p-4 text-sm font-bold text-red-100">
             {decodeURIComponent(query.error)}
@@ -646,6 +690,7 @@ export default async function ApkImportReviewPage({
               ))}
             </div>
 
+            {(!indoorContract || indoorEnabled || isReadOnly) ? (
             <section className="mt-6 rounded-[8px] border border-white/15 bg-black/45 p-4">
               <h2 className="font-display text-2xl uppercase text-white">XP Preview</h2>
               <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -659,6 +704,7 @@ export default async function ApkImportReviewPage({
                 ))}
               </div>
             </section>
+            ) : null}
 
             {importRecord.reviewStatus === "pending_review" ? (
               <ApkOfficialFinaliseConfirmation

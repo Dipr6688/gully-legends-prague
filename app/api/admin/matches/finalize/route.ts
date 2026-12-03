@@ -20,6 +20,13 @@ import { validateSupabaseMatchPayload } from "@/lib/admin/supabase-data-check";
 import { validateMatchOnServer } from "@/server/match-validation";
 import type { MatchRecord } from "@/lib/types/match";
 import { isVenueId } from "@/lib/venues";
+import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
+import { isIndoorScoringContract } from "@/lib/indoor-xp";
+import {
+  getWebsiteIndoorScoringError,
+  hasSameSavedIndoorDeliveries,
+  replayIndoorWebsiteFinalisation
+} from "@/lib/indoor-match-finalisation";
 import type { MatchValidationInput } from "@/lib/match-records";
 import type { SupabaseMatchRow } from "@/lib/supabase/read-repositories";
 
@@ -317,13 +324,56 @@ export async function POST(request: Request) {
       );
     }
 
-    const playerIds = getPlayedPlayerIds(body.match);
+    const indoorEnabled = isIndoorXPEnabled();
+    const savedMatch = currentPayload.match;
+    const savedIndoor = isIndoorScoringContract(savedMatch.venueId, savedMatch.quickScoring?.indoorScoringVersion);
+    const preserveAppliedIndoor = currentRow.status === "finalised" &&
+      savedMatch.finalisedPlayerRecords?.some((record) => record.xpBreakdown.xpPolicy === "indoor-dome");
+    let finalMatch = preserveAppliedIndoor ? { ...savedMatch, status: "finalised" as const } : body.match;
+    if (currentRow.status !== "finalised") {
+      const incomingIndoor = isIndoorScoringContract(body.match.venueId, body.match.quickScoring?.indoorScoringVersion);
+      const indoorError = getWebsiteIndoorScoringError(body.match, indoorEnabled);
+      if (indoorError || incomingIndoor !== savedIndoor) {
+        return NextResponse.json({
+          ok: false, code: "validation_failed",
+          message: indoorError ?? "Dome scoring must match the saved match setup."
+        }, { status: 400 });
+      }
+      if (savedIndoor) {
+        if (!hasSameSavedIndoorDeliveries(savedMatch, body.match)) {
+          throw new SupabaseMatchFinalisationError(
+            "Dome deliveries must be saved before finalisation. Reload or retry after saving.",
+            "stale_match"
+          );
+        }
+        const replay = replayIndoorWebsiteFinalisation(body.match);
+        if (!replay.ok) {
+          return NextResponse.json({ ok: false, code: "validation_failed", message: replay.error }, { status: 400 });
+        }
+        const mismatchedScore = (["first", "second"] as const).some((key) => {
+          const submitted = body.match.innings[key];
+          const derived = replay.match.innings[key];
+          return submitted.runs !== derived.runs || submitted.wicketsLost !== derived.wicketsLost ||
+            submitted.extras !== derived.extras || submitted.battingTeamId !== derived.battingTeamId;
+        });
+        if (mismatchedScore) {
+          return NextResponse.json({
+            ok: false, code: "validation_failed", message: "Dome scores must match the recorded deliveries."
+          }, { status: 400 });
+        }
+        finalMatch = replay.match;
+      }
+    }
+
+    const playerIds = getPlayedPlayerIds(finalMatch);
     const [careerRows, existingApplications] = await Promise.all([
       auth.repository.getCareerRows(playerIds),
       auth.repository.getMatchApplications(body.match.id)
     ]);
     const plan = buildFinalisationPlan({
-      finalMatch: body.match,
+      finalMatch,
+      indoorEnabled: indoorEnabled && savedIndoor && currentRow.status !== "finalised",
+      preserveAppliedIndoor,
       expectedMatchUpdatedAt: body.expectedUpdatedAt ?? body.match.supabaseUpdatedAt ?? null,
       careerRows,
       existingApplications

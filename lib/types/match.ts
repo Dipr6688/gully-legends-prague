@@ -33,6 +33,8 @@ export type QuickScoringInningsPhase =
   | "second_innings";
 
 export type QuickScoringExtraType = "wide" | "no_ball" | null;
+export type DeliveryBoundary = "four" | "six";
+export type DeliveryFieldingEvent = { type: "dropped_catch"; fielderId: string };
 
 export type QuickScoringDismissalType =
   | "bowled"
@@ -65,6 +67,8 @@ export type QuickScoringEvent = {
   extras: number;
   legalDelivery: boolean;
   wicket: QuickScoringWicket | null;
+  boundary?: DeliveryBoundary;
+  fieldingEvents?: DeliveryFieldingEvent[];
   timestamp: string;
 };
 
@@ -80,6 +84,7 @@ export type MatchRosterTransition = {
 
 export type QuickScoringMetadata = {
   version: 1 | 2;
+  indoorScoringVersion?: 1;
   setupLocked?: boolean;
   setupLockedAt?: string;
   battingMode?: BattingMode | null;
@@ -133,6 +138,10 @@ export type PlayerMatchPerformance = {
 
 export type PlayerMatchXPBreakdown = {
   xpRuleVersion?: "v1" | "v2";
+  xpPolicy?: "indoor-dome";
+  battingBoundaryXP?: number;
+  battingStrikeRateXP?: number;
+  droppedCatchXP?: number;
   participationXP: number;
   winBonusXP: number;
   playerOfMatchXP: number;

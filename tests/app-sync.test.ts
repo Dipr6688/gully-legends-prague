@@ -1072,7 +1072,8 @@ test("APK finalisation source uses corrected working copy and blocks stale revie
     reviewIsStale: false
   };
 
-  assert.match(finaliseRoute, /payload: getApkReviewPayload\(importRecord\)/);
+  assert.match(finaliseRoute, /const payload = getApkReviewPayload\(importRecord\)/);
+  assert.match(finaliseRoute, /assemblePendingImportMatch\(\{\s*payload,/);
   assert.match(finaliseRoute, /isApkReviewWorkingCopyStale\(importRecord\)/);
   assert.match(helper, /return importRecord\.reviewPayload \?\? importRecord\.rawPayload/);
   assert.equal(importRecord.reviewPayload.inningsAEvents[6]?.bowlerId, "biplab");

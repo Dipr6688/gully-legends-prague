@@ -10,6 +10,7 @@ import {
   type ReactNode
 } from "react";
 import {
+  calculatePlayerMatchXP,
   cumulativeXPForLevel,
   LEVEL_RULES,
   PLAYER_POWER_RULES,
@@ -18,6 +19,7 @@ import {
   XP_V2_OVER_QUALITY_RULES,
   XP_V2_RULES
 } from "@/lib/progression";
+import { getIndoorStrikeRateXP, INDOOR_XP_RULES } from "@/lib/indoor-xp";
 import {
   calculateBattingAllocation,
   calculateMatchResult,
@@ -1108,8 +1110,85 @@ function MatchMathsPanel() {
   );
 }
 
-export function FormulaRoom() {
+function DomeXPPanel({ enabled }: { enabled: boolean }) {
+  const rules = INDOOR_XP_RULES;
+  const scorelessStrikeRateXP = getIndoorStrikeRateXP(0, rules.minimumBallsForStrikeRate);
+  const example = calculatePlayerMatchXP(makePerformance({ didBat: true, runs: 90 }), {
+    indoorEvidence: {
+      batting: {
+        teamA: new Map([["formula-player", { balls: 60, boundaryXP: 2 * rules.boundaries.four + rules.boundaries.six }]]),
+        teamB: new Map()
+      },
+      droppedCatches: new Map()
+    }
+  });
+  return (
+    <section className="grid gap-4" aria-label="The Dome XP rules">
+      {!enabled ? (
+        <p className="rounded-lg border border-neon-yellow/45 bg-black/45 p-3 font-bold text-neon-yellow">
+          Not active. The Dome rules are shown for preview only.
+        </p>
+      ) : null}
+      <div className="formula-grid three">
+        <FormulaCard title="Batting" accent="gold" icon={icons.batting}>
+          <dl className="grid gap-2">
+            <div><dt>Each batter run</dt><dd className="data-number">{formatSignedXP(rules.pointsPerRun)}</dd></div>
+            {rules.milestones.map(([target, points]) => (
+              <div key={target}><dt>{target} runs</dt><dd className="data-number">{formatSignedXP(points)}</dd></div>
+            ))}
+            <div><dt>Genuine four</dt><dd className="data-number">+{rules.boundaries.four} extra batting XP</dd></div>
+            <div><dt>Genuine six</dt><dd className="data-number">+{rules.boundaries.six} extra batting XP</dd></div>
+            <div><dt>Dismissed duck</dt><dd className="data-number">{formatSignedXP(rules.duck)}</dd></div>
+            <div><dt>Regular run XP cap per match</dt><dd className="data-number">{rules.regularBattingCap} XP</dd></div>
+          </dl>
+          <p>Milestones stack in each innings. Boundary, milestone and strike-rate points sit outside the run cap.</p>
+          <h4>Strike rate from {rules.minimumBallsForStrikeRate} balls faced</h4>
+          <ul>
+            {rules.strikeRates.map(([minimum, points], index) => {
+              const next = rules.strikeRates[index + 1]?.[0];
+              return <li key={minimum}>{next === undefined ? `${minimum}+` : minimum === 0
+                ? `Below ${next}` : `${minimum} to below ${next}`}: <b className="data-number">{formatSignedXP(points)}</b></li>;
+            })}
+          </ul>
+          <p>
+            Wides do not count as balls faced. From {rules.minimumBallsForStrikeRate} balls,
+            a scoreless innings gets {formatSignedXP(scorelessStrikeRateXP)} for low strike rate.
+            That adds to the duck penalty for {formatSignedXP(rules.duck + scorelessStrikeRateXP)}
+            {" "}if dismissed. If not out, only the strike-rate penalty applies.
+          </p>
+        </FormulaCard>
+        <FormulaCard title="Bowling" accent="cyan" icon={icons.bowling}>
+          <p>Bowler-credited wicket: {formatSignedXP(rules.wicket)}. Hat-trick: {formatSignedXP(rules.hatTrick)} extra.</p>
+          <p>Only completed six-legal-ball overs earn quality points. No separate maiden bonus.</p>
+          <dl className="grid grid-cols-2 gap-2">
+            {rules.overQuality.map(([minimum, points], index) => {
+              const next = rules.overQuality[index + 1]?.[0];
+              const range = next === undefined ? `${minimum}+` : next === minimum + 1
+                ? String(minimum) : `${minimum}-${next - 1}`;
+              return <div key={minimum}><dt>{range} runs</dt><dd className="data-number">{formatSignedXP(points)}</dd></div>;
+            })}
+          </dl>
+          <p>Career over-quality limits: {formatSignedXP(rules.positiveOverQualityCap)} and {formatSignedXP(rules.negativeOverQualityFloor)}. Wickets and hat-tricks are separate.</p>
+        </FormulaCard>
+        <FormulaCard title="Fielding" accent="green" icon={icons.fielding}>
+          <p>Catch {formatSignedXP(rules.catch)}; run-out {formatSignedXP(rules.runOut)}; stumping {formatSignedXP(rules.stumping)}.</p>
+          <p>Confirmed drop {formatSignedXP(rules.droppedCatch)}. Difficult or uncertain attempts: 0 XP.</p>
+          <p>Positive fielding XP caps at {rules.positiveFieldingCap}. Confirmed drops are then deducted with no separate floor.</p>
+          <p>Drop and run-out by the same fielder on one ball: {formatSignedXP(rules.droppedCatch + rules.runOut)}.</p>
+        </FormulaCard>
+      </div>
+      <FormulaCard title="Match XP" accent="gold">
+        <p>Played {formatSignedXP(XP_V2_RULES.participation)} · Win {formatSignedXP(XP_V2_RULES.winBonus)} · Selected POM {formatSignedXP(XP_V2_RULES.playerOfMatch)}.</p>
+        <p>Shared Players earn participation once and no win bonus. Career XP per match: {XP_V2_RULES.minimumMatchXP} to +{XP_V2_RULES.maximumMatchXP}. POM recommendations and Monthly Beasts use raw performance before career caps.</p>
+        <p>90 runs off 60 balls, with two genuine fours and one six: <b className="data-number">{example.rawBattingPoints}</b> raw batting points or <b className="data-number">{example.battingRunsXP + example.battingMilestoneXP + (example.battingBoundaryXP ?? 0) + (example.battingStrikeRateXP ?? 0)}</b> career batting XP before the match cap.</p>
+      </FormulaCard>
+    </section>
+  );
+}
+
+export function FormulaRoom({ indoorXPEnabled = false }: { indoorXPEnabled?: boolean }) {
   const [activeTab, setActiveTab] = useState<FormulaTabId>(getInitialFormulaTab);
+  const [venue, setVenue] = useState<"open-field" | "indoor-dome">("open-field");
   const activeTabLabel = useMemo(
     () => tabs.find((tab) => tab.id === activeTab)?.label ?? "XP ENGINE",
     [activeTab]
@@ -1130,7 +1209,20 @@ export function FormulaRoom() {
       <div className="sr-only" aria-live="polite">
         {activeTabLabel} selected
       </div>
-      {activeTab === "xp-engine" ? <XPEnginePanel /> : null}
+      {activeTab === "xp-engine" ? (
+        <>
+          <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="View rules for venue">
+            {([["open-field", "Open Field"], ["indoor-dome", "The Dome"]] as const).map(([id, name]) => (
+              <button key={id} type="button" aria-pressed={venue === id}
+                className={`min-h-11 rounded-lg border px-4 font-black uppercase ${venue === id
+                  ? "border-neon-yellow bg-neon-yellow/15 text-neon-yellow"
+                  : "border-white/20 bg-black/45 text-stone-100"}`}
+                onClick={() => setVenue(id)}>{name}</button>
+            ))}
+          </div>
+          {venue === "open-field" ? <XPEnginePanel /> : <DomeXPPanel enabled={indoorXPEnabled} />}
+        </>
+      ) : null}
       {activeTab === "level-ladder" ? <LevelLadderPanel /> : null}
       {activeTab === "player-power" ? <PlayerPowerPanel /> : null}
       {activeTab === "match-maths" ? <MatchMathsPanel /> : null}

@@ -4,6 +4,7 @@ import {
   isAppSyncMatchPayload
 } from "@/lib/app-sync/assemble-pending-import";
 import { getBearerAdminSession } from "@/lib/app-sync/bearer";
+import { isIndoorXPEnabled } from "@/lib/indoor-xp-config";
 import { SupabaseApkImportRepository } from "@/lib/supabase/apk-import-repository";
 
 export async function POST(request: Request) {
@@ -29,7 +30,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const assembly = assemblePendingImportMatch({ payload: body });
+  const assembly = assemblePendingImportMatch({ payload: body, indoorEnabled: isIndoorXPEnabled() });
   const repository = new SupabaseApkImportRepository(auth.client);
   const result = await repository.upsertPendingImport({
     payload: body,
